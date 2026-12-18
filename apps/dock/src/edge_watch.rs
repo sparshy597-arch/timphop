@@ -282,3 +282,19 @@ impl Drop for EdgeWatch {
             let _ = join.join();
         }
     }
+}
+
+/// Reads the pointer; returns whether it is near a watched edge.
+fn sample_cursor() -> bool {
+    let mut point = POINT::default();
+    // SAFETY: The output is live and this thread only reads cursor position.
+    if unsafe { GetCursorPos(&mut point) }.is_err() {
+        return false;
+    }
+    let mut near = false;
+    let window = EDGES.try_lock().ok().and_then(|mut edges| {
+        near = edges.near(point);
+        (edges.window != 0 && edges.observe(point, Instant::now())).then_some(edges.window)
+    });
+    if let Some(window) = window {
+        // SAFETY: Post a scalar notification without waiting for the UI.
