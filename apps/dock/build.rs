@@ -48,4 +48,20 @@ fn main() {
     resources.set_icon("../../assets/brand/timphop.ico");
     // Code signing checks that every signed file names the same product.
     resources.set("ProductName", "timphop");
-    resources.set("FileDescr
+    resources.set("FileDescription", "timphop dock");
+    // Complete publisher details: unsigned programs with blank ones are what
+    // antivirus heuristics distrust most (issue #82).
+    resources.set("CompanyName", "timphop");
+    resources.set("LegalCopyright", "Copyright (c) 2026 timphop");
+    resources.set("OriginalFilename", "timphop.exe");
+    resources.set("InternalName", "timphop");
+    // Ensure Microsoft.Windows.Common-Controls 6.0.0.0 is declared so shell
+    // extensions (like utshellext.dll) find modern exports like LoadIconWithScaleDown
+    // (ordinal 381) instead of failing on comctl32 v5 (issue #23).
+    resources.set_manifest(MANIFEST);
+    if let Err(error) = resources.compile() {
+        // The icon and manifest are cosmetic during non-Windows builds or missing rc:
+        // a missing resource compiler must not block the build.
+        println!("cargo:warning=no se pudieron incrustar los recursos: {error}");
+    }
+}
