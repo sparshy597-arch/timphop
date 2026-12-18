@@ -298,3 +298,337 @@ fn sample_cursor() -> bool {
     });
     if let Some(window) = window {
         // SAFETY: Post a scalar notification without waiting for the UI.
+        unsafe {
+            let _ = PostMessageW(Some(HWND(window as *mut _)), CHANGED, WPARAM(0), LPARAM(0));
+        }
+    }
+    near
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "Requires a Windows desktop and a stationary pointer"]
+    fn watcher_detects_a_pointer_already_at_the_edge() -> Result<()> {
+        use windows::{
+            Win32::UI::WindowsAndMessaging::{CreateWindowExW, DestroyWindow, PM_REMOVE, WS_POPUP},
+            core::w,
+        };
+        // SAFETY: A test-owned hidden receiving window. The test reads the
+        // cursor and pumps only its own messages without injecting input.
+        unsafe {
+            let window = CreateWindowExW(
+                Default::default(),
+                w!("STATIC"),
+                w!("Muelle edge test"),
+                WS_POPUP,
+                0,
+                0,
+                1,
+                1,
+                None,
+                None,
+                None,
+                None,
+            )?;
+            let result = (|| -> Result<()> {
+                let mut point = POINT::default();
+                GetCursorPos(&mut point)?;
+                set_menu_bar(
+                    window,
+                    Some(RECT {
+                        left: point.x - 200,
+                        right: point.x + 200,
+                        top: point.y,
+                        bottom: point.y + 30,
+                    }),
+                );
+                let watch = EdgeWatch::start(window)?;
+                let deadline = Instant::now() + Duration::from_secs(2);
+                let mut msg = MSG::default();
+                let mut received = false;
+                while Instant::now() < deadline {
+                    if PeekMessageW(&mut msg, Some(window), CHANGED, CHANGED, PM_REMOVE).as_bool() {
+                        received = true;
+                        break;
+                    }
+                    thread::sleep(Duration::from_millis(10));
+                }
+                assert!(
+                    received,
+                    "edge notification must arrive without a new mouse event"
+                );
+                drop(watch);
+                set_menu_bar(window, None);
+                Ok(())
+            })();
+            let _ = DestroyWindow(window);
+            result
+        }
+    }
+
+    #[test]
+    fn a_side_dock_comes_out_of_its_side_and_the_menu_bar_keeps_the_corner() {
+        let screen = RECT {
+            left: 0,
+            top: 0,
+            right: 1920,
+            bottom: 1080,
+        };
+        let mut edges = Edges::default();
+        edges.set_top(
+            1,
+            Some(RECT {
+                bottom: 35,
+                ..screen
+            }),
+        );
+        edges.set_screens(vec![(screen, DockEdge::Left)]);
+        assert_eq!(
+            edges.at(POINT { x: 0, y: 500 }, Some((screen, DockEdge::Left))),
+            Some(Target::Dock(screen))
+        );
+        assert_eq!(
+            edges.at(POINT { x: 900, y: 1079 }, Some((screen, DockEdge::Left))),
+            None
+        );
+        assert_eq!(
+            edges.at(POINT { x: 0, y: 0 }, Some((screen, DockEdge::Left))),
+            Some(Target::MenuBar(1))
+        );
+        edges.set_screens(vec![(screen, DockEdge::Right)]);
+        assert_eq!(
+            edges.at(POINT { x: 1919, y: 500 }, Some((screen, DockEdge::Right))),
+            Some(Target::Dock(screen))
+        );
+        assert_eq!(
+            edges.at(POINT { x: 0, y: 500 }, Some((screen, DockEdge::Right))),
+            None
+        );
+    }
+
+    #[test]
+    fn each_display_can_watch_a_different_dock_edge() {
+        let left_screen = RECT {
+            left: -1920,
+            top: 0,
+            right: 0,
+            bottom: 1080,
+        };
+        let center_screen = RECT {
+            left: 0,
+            top: 0,
+            right: 1920,
+            bottom: 1080,
+        };
+        let right_screen = RECT {
+            left: 1920,
+            top: 0,
+            right: 3840,
+            bottom: 1080,
+        };
+        let mut edges = Edges::default();
+        edges.set_screens(vec![
+            (left_screen, DockEdge::Left),
+            (center_screen, DockEdge::Bottom),
+            (right_screen, DockEdge::Right),
+        ]);
+        let now = Instant::now();
+        edges.observe(POINT { x: -1920, y: 500 }, now);
+        assert_eq!(edges.target, Some(Target::Dock(left_screen)));
+        edges.observe(POINT { x: 900, y: 1079 }, now);
+        assert_eq!(edges.target, Some(Target::Dock(center_screen)));
+        edges.observe(POINT { x: 3839, y: 500 }, now);
+        assert_eq!(edges.target, Some(Target::Dock(right_screen)));
+        // Bottom edge of the right screen does not trigger when its edge is Right.
+        edges.observe(POINT { x: 2500, y: 1079 }, now);
+        assert_eq!(edges.target, None);
+    }
+
+    #[test]
+    fn sampling_quickens_only_near_a_watched_edge() {
+        let laptop = RECT {
+            left: 0,
+            top: 0,
+            right: 1920,
+            bottom: 1080,
+        };
+        let monitor = RECT {
+            left: 1920,
+            top: 0,
+            right: 3840,
+            bottom: 1080,
+        };
+        let mut edges = Edges::default();
+        edges.set_screens(vec![
+            (laptop, DockEdge::Bottom),
+            (monitor, DockEdge::Bottom),
+        ]);
+        edges.set_top(
+            1,
+            Some(RECT {
+                bottom: 35,
+                ..laptop
+            }),
+        );
+        let at = |x, y| POINT { x, y };
+        assert!(!edges.near(at(960, 540)));
+        assert!(edges.near(at(2880, 1079)));
+        assert!(edges.near(at(2880, 1000)));
+        assert!(edges.near(at(960, 10)));
+        // No bar on the monitor: its top edge reveals nothing.
+        assert!(!edges.near(at(2880, 10)));
+        edges.set_screens(vec![(laptop, DockEdge::Left), (monitor, DockEdge::Left)]);
+        assert!(!edges.near(at(2880, 1079)));
+        assert!(edges.near(at(1930, 540)));
+    }
+
+    #[test]
+    fn each_display_reveals_its_own_menu_bar() {
+        let strip = |left, right| RECT {
+            left,
+            top: 0,
+            right,
+            bottom: 30,
+        };
+        let mut edges = Edges::default();
+        edges.set_top(1, Some(strip(0, 1920)));
+        edges.set_top(2, Some(strip(1920, 3840)));
+        let top = |x| POINT { x, y: 0 };
+        assert_eq!(edges.at(top(500), None), Some(Target::MenuBar(1)));
+        assert_eq!(edges.at(top(2500), None), Some(Target::MenuBar(2)));
+        // One bar showing again stops watching its strip, not the other's.
+        edges.set_top(1, None);
+        assert_eq!(edges.at(top(500), None), None);
+        assert_eq!(edges.at(top(2500), None), Some(Target::MenuBar(2)));
+    }
+
+    #[test]
+    fn menu_bar_reveals_sooner_without_changing_dock_switching_delay() {
+        let start = Instant::now();
+        let screen = RECT {
+            left: 0,
+            top: 0,
+            right: 1920,
+            bottom: 1080,
+        };
+        let top = POINT { x: 700, y: 0 };
+        let bottom = POINT { x: 700, y: 1079 };
+        let mut edges = Edges::default();
+        edges.set_top(1, Some(screen));
+        edges.set_screens(vec![(screen, DockEdge::Bottom)]);
+        edges.observe(top, start);
+        assert!(matches!(
+            edges.dwell(top, start + MENU_DWELL),
+            Reveal::Ready(Target::MenuBar(1))
+        ));
+        edges.observe(bottom, start);
+        assert!(matches!(
+            edges.dwell(bottom, start + MENU_DWELL),
+            Reveal::Wait(_)
+        ));
+        assert!(matches!(
+            edges.dwell(bottom, start + DWELL),
+            Reveal::Ready(Target::Dock(_))
+        ));
+    }
+
+    #[test]
+    fn an_unchanged_bar_layout_does_not_cancel_hover_dwell() {
+        let mut edges = Edges::default();
+        let screen = RECT {
+            left: 0,
+            top: 0,
+            right: 1920,
+            bottom: 1080,
+        };
+        let point = POINT { x: 700, y: 1 };
+        let start = Instant::now();
+        edges.set_top(1, Some(screen));
+        assert!(edges.observe(point, start));
+        edges.set_top(1, Some(screen));
+        assert!(matches!(
+            edges.dwell(point, start + DWELL),
+            Reveal::Ready(Target::MenuBar(1))
+        ));
+        assert!(matches!(edges.dwell(point, start + DWELL), Reveal::Idle));
+    }
+
+    #[test]
+    fn dwell_follows_the_bottom_of_the_display_with_the_pointer() {
+        let primary = RECT {
+            left: 0,
+            top: 0,
+            right: 1920,
+            bottom: 1080,
+        };
+        let secondary = RECT {
+            left: -1280,
+            top: -200,
+            right: 0,
+            bottom: 824,
+        };
+        let mut edges = Edges::default();
+        edges.set_screens(vec![
+            (primary, DockEdge::Bottom),
+            (secondary, DockEdge::Bottom),
+        ]);
+        let start = Instant::now();
+        let left = POINT { x: -700, y: 823 };
+        let right = POINT { x: 700, y: 1079 };
+        assert!(edges.observe(right, start));
+        assert!(edges.observe(left, start + Duration::from_millis(100)));
+        assert!(matches!(edges.dwell(left, start + DWELL), Reveal::Wait(_)));
+        assert!(
+            matches!(edges.dwell(left, start + DWELL * 2), Reveal::Ready(Target::Dock(screen)) if screen == secondary)
+        );
+        edges.set_screens(vec![(primary, DockEdge::Bottom)]);
+        assert!(matches!(edges.dwell(left, start + DWELL * 3), Reveal::Idle));
+    }
+
+    #[test]
+    fn monitor_entry_notifies_before_the_pointer_reaches_the_edge() {
+        let primary = RECT {
+            left: 0,
+            top: 0,
+            right: 1920,
+            bottom: 1080,
+        };
+        let secondary = RECT {
+            left: 1920,
+            right: 3840,
+            ..primary
+        };
+        let mut edges = Edges::default();
+        edges.set_screens(vec![
+            (primary, DockEdge::Bottom),
+            (secondary, DockEdge::Bottom),
+        ]);
+        let now = Instant::now();
+        assert!(edges.observe(POINT { x: 700, y: 500 }, now));
+        assert!(edges.observe(POINT { x: 2500, y: 500 }, now));
+        assert_eq!(edges.target, None);
+        assert!(!edges.observe(POINT { x: 2600, y: 500 }, now));
+    }
+
+    #[test]
+    fn pending_reveal_cancels_when_the_pointer_crosses_the_edge() {
+        let mut edges = Edges::default();
+        edges.set_screens(vec![(
+            RECT {
+                left: 0,
+                top: -900,
+                right: 1600,
+                bottom: 0,
+            },
+            DockEdge::Bottom,
+        )]);
+        let start = Instant::now();
+        assert!(edges.observe(POINT { x: 800, y: -1 }, start));
+        assert!(matches!(
+            edges.dwell(POINT { x: 800, y: 0 }, start + DWELL),
+            Reveal::Idle
+        ));
+    }
+}
