@@ -3109,3 +3109,14 @@ copia la sección de la versión que se publica a la release de GitHub.
 
 ## [0.1.0]
 
+### English
+
+- First release: glass dock with magnification, live minimized-window
+  thumbnails, optional Genie effect, menu bar, Settings app in English and
+  Spanish, one-step installer and in-app updates.
+
+### Español
+
+- Primera versión: dock de cristal con ampliación, miniaturas en vivo de las
+  ventanas minimizadas, efecto genio opcional, barra superior, app de Ajustes en
+  español e inglés, instalador de un paso y actualizaciones desde la app.
