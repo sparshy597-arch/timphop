@@ -300,4 +300,22 @@ mod tests {
     }
 
     #[test]
-    fn a_stale_avatar_load_c
+    fn a_stale_avatar_load_cannot_replace_a_new_generation() -> Result<()> {
+        use std::sync::atomic::AtomicUsize;
+        let calls = Arc::new(AtomicUsize::new(0));
+        let (started, waiting) = channel();
+        let gate = Arc::new((Mutex::new(false), Condvar::new()));
+        let release = Arc::clone(&gate);
+        let counter = Arc::clone(&calls);
+        let mut visuals = Visuals::start(HWND::default(), 0, move |_, _| {
+            let version = counter.fetch_add(1, Ordering::Relaxed);
+            if version == 0 {
+                let _ = started.send(());
+                let open = release
+                    .0
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                drop(
+                    release
+                        .1
+                        .wait_while(open, |open| !*open)
