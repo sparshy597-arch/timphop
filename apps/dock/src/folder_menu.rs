@@ -41,4 +41,19 @@ const NAME_CHARS: usize = 64;
 #[derive(Default)]
 struct Open {
     /// Submenus not listed yet, with their folder.
-    pending: Vec<(isize, Str
+    pending: Vec<(isize, String)>,
+    /// What each item opens, by command id minus one.
+    commands: Vec<String>,
+    /// The items' icons, freed when the menu closes.
+    bitmaps: Vec<HBITMAP>,
+    /// Tallest each list may be, in pixels (see [`room`]); 0 for no limit.
+    max_height: u32,
+    sort: FolderSort,
+}
+
+impl Drop for Open {
+    fn drop(&mut self) {
+        for bitmap in &self.bitmaps {
+            // SAFETY: Our own bitmaps; the menu that drew them is destroyed.
+            unsafe {
+                let _ = D
