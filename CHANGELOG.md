@@ -3070,4 +3070,42 @@ copia la sección de la versión que se publica a la release de GitHub.
 - Genio: ya no hay destello al minimizar, y una ventana restaurada con Alt+Tab o
   desde la propia app vuelve a animarse la siguiente vez que se minimiza.
 - Corregido: la sección Dock de Ajustes no dejaba bajar hasta las últimas opciones.
-- Corregido: abrir Ajustes dos veces abría dos venta
+- Corregido: abrir Ajustes dos veces abría dos ventanas; ahora trae al frente la abierta.
+- Corregido: con una app de administrador delante (Administrador de tareas, una
+  terminal de administrador, un instalador), el botón Inicio del dock y los botones
+  de la barra superior no hacían nada, porque Windows descarta las teclas simuladas
+  dirigidas a esas apps.
+
+## [0.1.1]
+
+### English
+
+- Menu bar: network (Wi-Fi strength, Ethernet or offline) and volume, updated
+  as they change. Search, Task View and Widgets buttons appear when they are on
+  in your Windows taskbar settings.
+- Clicking the app that is already in front minimizes it, as the Windows
+  taskbar does; click again to bring it back. Settings can switch this to
+  "do nothing", as on a Mac.
+- Apps opened from the dock come to the front reliably instead of sometimes
+  opening behind other windows.
+- Minimized apps that run as administrator, such as Task Manager, can be brought
+  back from the dock.
+- Settings: restore defaults, and options to show open-app indicators, show
+  recent apps and animate opening apps.
+
+### Español
+
+- Barra superior: red (intensidad del Wi-Fi, Ethernet o sin conexión) y volumen,
+  actualizados al momento. Los botones de búsqueda, Vista de tareas y Widgets
+  aparecen si los tienes activados en la barra de tareas de Windows.
+- Clic en la app que ya está delante la minimiza, como la barra de Windows; otro
+  clic la vuelve a traer. En Ajustes se puede cambiar a «no hacer nada», como en Mac.
+- Las apps abiertas desde el dock aparecen delante siempre, en vez de abrirse a
+  veces detrás de otras ventanas.
+- Las apps minimizadas que se ejecutan como administrador, como el Administrador
+  de tareas, se pueden recuperar desde el dock.
+- Ajustes: restablecer valores y opciones para mostrar los indicadores de apps
+  abiertas, mostrar las apps recientes y animar al abrir apps.
+
+## [0.1.0]
+
