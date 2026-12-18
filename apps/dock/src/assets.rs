@@ -319,3 +319,164 @@ mod tests {
                     release
                         .1
                         .wait_while(open, |open| !*open)
+                        .unwrap_or_else(std::sync::PoisonError::into_inner),
+                );
+            }
+            Some(AppVisual {
+                name: version.to_string(),
+                icon: timphop_shell::icons::IconImage {
+                    width: 1,
+                    height: 1,
+                    bgra: vec![0, 0, 0, 255],
+                },
+                unbadged: None,
+                avatar: Some(timphop_shell::icons::IconImage {
+                    width: 1,
+                    height: 1,
+                    bgra: vec![version as u8, 0, 0, 255],
+                }),
+            })
+        })?;
+        visuals.get("profile", "");
+        waiting.recv_timeout(Duration::from_secs(2))?;
+        visuals.invalidate("profile");
+        visuals.get("profile", "");
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while visuals.peek("profile", "").is_none() && Instant::now() < deadline {
+            visuals.collect();
+            thread::sleep(Duration::from_millis(1));
+        }
+        *gate
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = true;
+        gate.1.notify_all();
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !visuals.pending.is_empty() && Instant::now() < deadline {
+            visuals.collect();
+            thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(
+            visuals
+                .peek("profile", "")
+                .map(|visual| visual.name.as_str()),
+            Some("1")
+        );
+        assert_eq!(
+            visuals.avatar("profile").map(|image| image.bgra.clone()),
+            Some(vec![1, 0, 0, 255])
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn blocked_shell_workers_do_not_block_requests_or_duplicate_work() -> Result<()> {
+        let gate = Arc::new((Mutex::new(false), Condvar::new()));
+        let release = Arc::clone(&gate);
+        let (started, waiting) = channel();
+        let mut visuals = Visuals::start(HWND::default(), 0, move |id, _| {
+            let _ = started.send(id.to_owned());
+            let (lock, wake) = &*gate;
+            let open = lock
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            drop(
+                wake.wait_while(open, |open| !*open)
+                    .unwrap_or_else(std::sync::PoisonError::into_inner),
+            );
+            None
+        })?;
+        visuals.get("first", "");
+        visuals.get("second", "");
+        // Both workers are inside the simulated shell extension. Requests
+        // below must complete even though neither worker can make progress.
+        for _ in 0..WORKERS {
+            waiting.recv_timeout(Duration::from_secs(2))?;
+        }
+        for _ in 0..1_000 {
+            assert!(visuals.get("first", "").is_none());
+        }
+        assert_eq!(visuals.pending.len(), 2);
+        for index in 0..QUEUE_CAPACITY * 2 {
+            visuals.get(&format!("queued-{index}"), "");
+        }
+        assert_eq!(visuals.pending.len(), QUEUE_CAPACITY + WORKERS);
+        assert!(visuals.collect().is_empty());
+        // Shutdown must also finish while the shell is still blocked.
+        drop(visuals);
+        *release
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = true;
+        release.1.notify_all();
+        Ok(())
+    }
+
+    #[test]
+    fn completed_variants_are_cached_without_reloading_or_mixing_them() -> Result<()> {
+        let mut visuals = Visuals::start(HWND::default(), 0, |_, variant| {
+            Some(AppVisual {
+                name: variant.to_owned(),
+                icon: timphop_shell::icons::IconImage {
+                    width: 1,
+                    height: 1,
+                    bgra: vec![0, 0, 0, 255],
+                },
+                unbadged: None,
+                avatar: None,
+            })
+        })?;
+        visuals.get("bin", "empty");
+        visuals.get("bin", "full");
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while visuals.ready.len() < 2 && Instant::now() < deadline {
+            visuals.collect();
+            thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(
+            visuals
+                .get("bin", "empty")
+                .map(|visual| visual.name.as_str()),
+            Some("empty")
+        );
+        assert_eq!(
+            visuals
+                .get("bin", "full")
+                .map(|visual| visual.name.as_str()),
+            Some("full")
+        );
+        assert!(visuals.pending.is_empty());
+        visuals.retain(|_| false);
+        assert!(visuals.ready.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn fallback_name_needs_no_shell_or_file_access() {
+        assert_eq!(fallback_name(r"Z:\offline\example.exe"), "example");
+        assert_eq!(
+            fallback_name("shell:AppsFolder\\Package!App"),
+            "Package!App"
+        );
+    }
+
+    #[test]
+    #[ignore = "Measures real Windows shell work; run explicitly with --nocapture"]
+    fn measure_shell_load_and_nonblocking_requests() -> Result<()> {
+        let id = format!(r"{}\explorer.exe", std::env::var("WINDIR")?);
+        let shell_start = Instant::now();
+        let mut visuals = Visuals::new(HWND::default(), 0)?;
+        let enqueue = Instant::now();
+        for _ in 0..1_000 {
+            visuals.get(&id, "");
+        }
+        let enqueue_elapsed = enqueue.elapsed();
+        let loaded = visuals.results.recv_timeout(Duration::from_secs(10))?;
+        assert!(loaded.visual.is_some());
+        eprintln!(
+            "1000 UI requests: {enqueue_elapsed:?}; worker result: {:?}",
+            shell_start.elapsed()
+        );
+        Ok(())
+    }
+}
