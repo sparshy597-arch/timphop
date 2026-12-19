@@ -59,3 +59,339 @@ impl Hid {
                 HidD_GetPreparsedData(*metadata, &mut data),
                 "HID descriptor unavailable"
             );
+            let data = Preparsed(data);
+            let mut caps = HIDP_CAPS::default();
+            HidP_GetCaps(data.0, &mut caps).ok()?;
+            let (input, output) = (
+                usize::from(caps.InputReportByteLength),
+                usize::from(caps.OutputReportByteLength),
+            );
+            ensure!(
+                profile.accepts_collection(caps.UsagePage, caps.Usage, input, output),
+                "unsupported HID collection or report sizes"
+            );
+            ensure!(
+                output_report_present(data.0, &caps, profile.output_report(output))?,
+                "HID output report unavailable"
+            );
+            let handle = Owned::new(CreateFileW(
+                &path,
+                GENERIC_READ.0 | GENERIC_WRITE.0,
+                FILE_SHARE_READ | FILE_SHARE_WRITE,
+                None,
+                OPEN_EXISTING,
+                FILE_FLAG_OVERLAPPED,
+                None,
+            )?);
+            Ok(Self {
+                handle,
+                input,
+                output,
+                until: Instant::now() + Duration::from_millis(1250),
+                reply: Duration::from_millis(150),
+            })
+        }
+    }
+    fn transfer(&self, buffer: &mut [u8], write: bool, until: Instant) -> Result<usize> {
+        // All buffers and OVERLAPPED stay alive through completion/cancellation.
+        // A broken cancellation is ultimately bounded by the process supervisor.
+        unsafe {
+            let event = Owned::new(CreateEventW(None, true, false, None)?);
+            let mut operation = OVERLAPPED {
+                hEvent: *event,
+                ..Default::default()
+            };
+            let result = if write {
+                WriteFile(*self.handle, Some(buffer), None, Some(&mut operation))
+            } else {
+                ReadFile(*self.handle, Some(buffer), None, Some(&mut operation))
+            };
+            if let Err(error) = result {
+                if error.code() != ERROR_IO_PENDING.to_hresult() {
+                    return Err(error.into());
+                }
+                let wait = until
+                    .saturating_duration_since(Instant::now())
+                    .as_millis()
+                    .min(150) as u32;
+                if WaitForSingleObject(*event, wait) != WAIT_OBJECT_0 {
+                    let _ = CancelIoEx(*self.handle, Some(&operation));
+                    let mut discarded = 0;
+                    let _ = GetOverlappedResult(*self.handle, &operation, &mut discarded, true);
+                    bail!("HID operation expired");
+                }
+            }
+            let mut bytes = 0;
+            GetOverlappedResult(*self.handle, &operation, &mut bytes, false)?;
+            Ok(bytes as usize)
+        }
+    }
+}
+
+fn output_report_present(
+    data: PHIDP_PREPARSED_DATA,
+    caps: &HIDP_CAPS,
+    expected: u8,
+) -> Result<bool> {
+    // Descriptors are untrusted input. Bound temporary metadata allocations;
+    // both value arrays and button arrays may describe a vendor output report.
+    ensure!(
+        caps.NumberOutputValueCaps <= 256 && caps.NumberOutputButtonCaps <= 256,
+        "oversized HID descriptor"
+    );
+    let mut values = vec![HIDP_VALUE_CAPS::default(); caps.NumberOutputValueCaps as usize];
+    let mut count = caps.NumberOutputValueCaps;
+    if count != 0 {
+        unsafe {
+            HidP_GetValueCaps(HidP_Output, values.as_mut_ptr(), &mut count, data).ok()?;
+        }
+        ensure!(
+            count as usize <= values.len(),
+            "invalid HID output descriptor"
+        );
+        if values[..count as usize]
+            .iter()
+            .any(|cap| cap.ReportID == expected)
+        {
+            return Ok(true);
+        }
+    }
+    let mut buttons = vec![HIDP_BUTTON_CAPS::default(); caps.NumberOutputButtonCaps as usize];
+    count = caps.NumberOutputButtonCaps;
+    if count != 0 {
+        unsafe {
+            HidP_GetButtonCaps(HidP_Output, buttons.as_mut_ptr(), &mut count, data).ok()?;
+        }
+        ensure!(
+            count as usize <= buttons.len(),
+            "invalid HID output descriptor"
+        );
+        return Ok(buttons[..count as usize]
+            .iter()
+            .any(|cap| cap.ReportID == expected));
+    }
+    Ok(false)
+}
+impl Wire for Hid {
+    fn exchange(&mut self, request: &[u8], matches: impl Fn(&[u8]) -> bool) -> Result<Vec<u8>> {
+        ensure!(
+            Instant::now() < self.until && request.len() <= self.output,
+            "HID query budget exhausted"
+        );
+        let end = self.until.min(Instant::now() + self.reply);
+        let mut output = vec![0; self.output];
+        output[..request.len()].copy_from_slice(request);
+        let mut input = PendingRead::new(self)?;
+        input.start()?;
+        ensure!(
+            self.transfer(&mut output, true, end)? == self.output,
+            "incomplete HID request"
+        );
+        for _ in 0..16 {
+            let remaining = end.saturating_duration_since(Instant::now()).as_millis() as u32;
+            ensure!(
+                remaining > 0
+                    && unsafe { WaitForSingleObject(*input.event, remaining) } == WAIT_OBJECT_0,
+                "HID response expired"
+            );
+            let count = input.complete()?;
+            if matches(&input.buffer[..count]) {
+                return Ok(input.buffer[..count].to_vec());
+            }
+            input.start()?;
+        }
+        bail!("unrelated HID responses exceeded budget")
+    }
+}
+
+struct PendingRead<'a> {
+    hid: &'a Hid,
+    buffer: Vec<u8>,
+    operation: Box<OVERLAPPED>,
+    event: Owned<HANDLE>,
+    active: bool,
+}
+impl<'a> PendingRead<'a> {
+    fn new(hid: &'a Hid) -> Result<Self> {
+        Ok(Self {
+            hid,
+            buffer: vec![0; hid.input],
+            operation: Box::default(),
+            event: unsafe { Owned::new(CreateEventW(None, true, false, None)?) },
+            active: false,
+        })
+    }
+    fn start(&mut self) -> Result<()> {
+        ensure!(!self.active, "HID read still pending");
+        unsafe {
+            ResetEvent(*self.event)?;
+            *self.operation = OVERLAPPED {
+                hEvent: *self.event,
+                ..Default::default()
+            };
+            let result = ReadFile(
+                *self.hid.handle,
+                Some(&mut self.buffer),
+                None,
+                Some(&mut *self.operation),
+            );
+            if let Err(error) = result
+                && error.code() != ERROR_IO_PENDING.to_hresult()
+            {
+                return Err(error.into());
+            }
+        }
+        self.active = true;
+        Ok(())
+    }
+    fn complete(&mut self) -> Result<usize> {
+        let mut bytes = 0;
+        unsafe {
+            GetOverlappedResult(*self.hid.handle, &*self.operation, &mut bytes, false)?;
+        }
+        self.active = false;
+        ensure!(
+            bytes as usize <= self.buffer.len(),
+            "oversized HID response"
+        );
+        Ok(bytes as usize)
+    }
+}
+impl Drop for PendingRead<'_> {
+    fn drop(&mut self) {
+        if self.active {
+            // This is exclusively in the disposable child. Its supervisor can
+            // terminate a broken driver wait without blocking the menu bar.
+            unsafe {
+                let _ = CancelIoEx(*self.hid.handle, Some(&*self.operation));
+                let mut discarded = 0;
+                let _ =
+                    GetOverlappedResult(*self.hid.handle, &*self.operation, &mut discarded, true);
+            }
+        }
+    }
+}
+
+/// How long one HID++ request through a receiver may wait for its reply.
+/// The radio wakes a mouse in power saving first (a G305 spends most of its
+/// time there). Leave room for the complete G305 feature-discovery sequence,
+/// without retrying commands or increasing the frequency of queries.
+const HIDPP_REPLY: Duration = Duration::from_millis(600);
+const HIDPP_BUDGET: Duration = Duration::from_secs(3);
+
+struct LogitechWire {
+    collections: Vec<Hid>,
+    until: Instant,
+}
+impl Wire for LogitechWire {
+    fn exchange(&mut self, request: &[u8], matches: impl Fn(&[u8]) -> bool) -> Result<Vec<u8>> {
+        ensure!(Instant::now() < self.until, "HID query budget exhausted");
+        let output = self
+            .collections
+            .iter()
+            .max_by_key(|hid| hid.output)
+            .ok_or_else(|| anyhow::anyhow!("missing HID collection"))?;
+        ensure!(request.len() == 20, "invalid HID++ request size");
+        if output.output == 7 {
+            ensure!(
+                request[7..].iter().all(|b| *b == 0),
+                "HID++ request needs long reports"
+            );
+        }
+        let mut packet = request[..output.output].to_vec();
+        packet[0] = if output.output == 7 { 0x10 } else { 0x11 };
+        let end = self.until.min(Instant::now() + HIDPP_REPLY);
+        let mut reads = self
+            .collections
+            .iter()
+            .map(PendingRead::new)
+            .collect::<Result<Vec<_>>>()?;
+        for read in &mut reads {
+            read.start()?;
+        }
+        ensure!(
+            output.transfer(&mut packet, true, end)? == packet.len(),
+            "incomplete HID request"
+        );
+        let events: Vec<_> = reads.iter().map(|read| *read.event).collect();
+        for _ in 0..16 {
+            let remaining = end.saturating_duration_since(Instant::now()).as_millis() as u32;
+            ensure!(remaining > 0, "HID response expired");
+            let selected = unsafe { WaitForMultipleObjects(&events, false, remaining) };
+            let index = selected.0.wrapping_sub(WAIT_OBJECT_0.0) as usize;
+            ensure!(index < reads.len(), "HID response expired or failed");
+            let read = &mut reads[index];
+            let count = read.complete()?;
+            if matches(&read.buffer[..count]) {
+                return Ok(read.buffer[..count].to_vec());
+            }
+            read.start()?;
+        }
+        bail!("unrelated HID responses exceeded budget")
+    }
+}
+
+pub fn query(paths: &[String]) -> Result<Vec<Reading>> {
+    ensure!(
+        (1..=2).contains(&paths.len()),
+        "invalid HID collection count"
+    );
+    let profile = protocol::profile_path(&paths[0])
+        .ok_or_else(|| anyhow::anyhow!("unrecognized HID target"))?;
+    let key = protocol::receiver_key(&paths[0]);
+    ensure!(
+        key.is_some() && paths.iter().all(|path| protocol::receiver_key(path) == key),
+        "HID collections belong to different receivers"
+    );
+    let collections = paths
+        .iter()
+        .map(|path| Hid::open(path, profile))
+        .collect::<Result<Vec<_>>>()
+        .context("open validated HID collections")?;
+    match profile.model {
+        Model::Logitech | Model::LogitechHeadset => {
+            ensure!(
+                collections.len() == 1 || collections[0].input != collections[1].input,
+                "duplicate HID++ collections"
+            );
+            let mut hid = LogitechWire {
+                collections,
+                until: Instant::now() + HIDPP_BUDGET,
+            };
+            if profile.model == Model::LogitechHeadset {
+                return Ok(
+                    protocol::logitech_headset(&mut hid, std::process::id() as u8)?
+                        .into_iter()
+                        .collect(),
+                );
+            }
+            query_slots(&mut hid, profile.slots, std::process::id() as u8)
+        }
+        Model::Compx => {
+            ensure!(collections.len() == 1, "unexpected Compx collections");
+            let mut hid = collections
+                .into_iter()
+                .next()
+                .ok_or_else(|| anyhow::anyhow!("missing HID collection"))?;
+            // The receiver relays the battery query over the radio and wakes
+            // the mouse first, so it gets the receiver budget, not the headset one.
+            hid.reply = HIDPP_REPLY;
+            hid.until = Instant::now() + HIDPP_BUDGET;
+            Ok(protocol::compx(&mut hid)?.into_iter().collect())
+        }
+        model => {
+            ensure!(collections.len() == 1, "unexpected headset collections");
+            let mut hid = collections
+                .into_iter()
+                .next()
+                .ok_or_else(|| anyhow::anyhow!("missing HID collection"))?;
+            Ok(super::headsets::read(model, &mut hid)?
+                .into_iter()
+                .collect())
+        }
+    }
+}
+
+fn query_slots(wire: &mut impl Wire, slots: u8, nonce: u8) -> Result<Vec<Reading>> {
+    let mut found = Vec::new();
+    let mut failure = None;
