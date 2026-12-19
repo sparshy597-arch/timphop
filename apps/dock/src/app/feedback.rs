@@ -526,3 +526,456 @@ impl App {
     pub(super) fn sync_break_timer(&mut self) {
         // SAFETY: A timer on our own window.
         unsafe {
+            if self.config.mascot && self.config.mascot_break_reminder {
+                SetTimer(Some(self.input), BREAK_TIMER, BREAK_CHECK_MS, None);
+            } else {
+                let _ = KillTimer(Some(self.input), BREAK_TIMER);
+                self.moments.rested();
+            }
+        }
+    }
+
+    /// Once a minute while the break reminder is on: after a long stretch
+    /// without a pause, the mascot yawns along the dock. Not during full
+    /// screen (a call, a film), which counts as the reminder's turn.
+    pub(super) fn break_tick(&mut self) -> Result<()> {
+        use windows::Win32::{
+            System::SystemInformation::GetTickCount,
+            UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO},
+        };
+        let mut last = LASTINPUTINFO {
+            cbSize: size_of::<LASTINPUTINFO>() as u32,
+            dwTime: 0,
+        };
+        // SAFETY: `last` has its size set and lives for the call.
+        let idle = if unsafe { GetLastInputInfo(&mut last) }.as_bool() {
+            // SAFETY: No arguments.
+            let now = unsafe { GetTickCount() };
+            std::time::Duration::from_millis(u64::from(now.wrapping_sub(last.dwTime)))
+        } else {
+            std::time::Duration::ZERO
+        };
+        if self.moments.break_due(idle, Instant::now())
+            && self.can_perform()
+            && let Some(place) = self.dock_edge()
+        {
+            self.perform(mascot::Act::Rest, place);
+        }
+        Ok(())
+    }
+
+    /// `until: None` is the bounce of an app being opened, which the user can
+    /// turn off; a request for attention always bounces.
+    ///
+    /// An app that already runs without windows, in the notification area,
+    /// may open none (Rainmeter shows its window only from its tray icon,
+    /// issue #59): it bounces twice, not until the limit, as if it hung.
+    pub(super) fn start_bounce(&mut self, id: String, until: Option<f32>) {
+        if until.is_none() && !self.config.bounce_on_open {
+            return;
+        }
+        if self.bounces.contains_key(&id) {
+            return;
+        }
+        let until = until.or_else(|| {
+            tracker::is_running(&id).then_some(RUNNING_LAUNCH_HOPS * bounce::HOP_SECONDS)
+        });
+        self.bounces.entry(id).or_insert(Bounce {
+            start: Instant::now(),
+            until,
+        });
+        self.last_frame = Instant::now();
+    }
+
+    pub(super) fn on_attention(&mut self, hwnd: isize) -> Result<()> {
+        if !self.windows.iter().any(|window| window.hwnd == hwnd) && self.read_windows() {
+            self.sync_badge_visuals()?;
+            self.render()?;
+        }
+        // A minimize/flash can arrive before the debounced tracker refresh.
+        // SAFETY: Read-only query; a stale or destroyed HWND returns false.
+        let minimized =
+            unsafe { windows::Win32::UI::WindowsAndMessaging::IsIconic(HWND(hwnd as *mut _)) }
+                .as_bool();
+        let foreground = if minimized {
+            0
+        } else {
+            active_attention_window(&self.windows, tracker::foreground_window())
+        };
+        if hwnd == foreground {
+            return Ok(());
+        }
+        let app_id = self
+            .windows
+            .iter()
+            .find(|window| window.hwnd == hwnd)
+            .map(|window| window.app_id.clone());
+        if let Some(app_id) = app_id {
+            let changed = self.attention_enabled && self.attention.request(hwnd, foreground);
+            if changed || !self.attention_enabled {
+                if animations_enabled() {
+                    self.start_bounce(app_id.clone(), Some(ATTENTION_HOPS * bounce::HOP_SECONDS));
+                }
+                // A hidden dock comes out for it, as on macOS: otherwise the
+                // bounce and the badge show nowhere (issue #120).
+                self.peek_for_attention(ATTENTION_HOPS * bounce::HOP_SECONDS)?;
+            }
+            if changed {
+                self.sync_badge_visuals()?;
+                self.render()?;
+            }
+            // HSHELL_FLASH is only an attention request: it carries neither a
+            // notification body nor an unread count. Repeated flashes must not
+            // manufacture banners or increment message counters.
+        }
+        Ok(())
+    }
+
+    pub(super) fn sync_badge_visuals(&mut self) -> Result<()> {
+        // Windows' own switch for taskbar badges ("Show badges on taskbar
+        // apps"), which Muelle follows as the taskbar does.
+        let shown = self.attention_enabled;
+        crate::overlays::retain(|hwnd| self.windows.iter().any(|window| window.hwnd == hwnd));
+        // An app's own overlay says more than the attention dot: it replaces it.
+        let native_overlays: Vec<_> = self
+            .entries
+            .iter()
+            .map(|entry| shown.then(|| entry_overlay(&self.windows, entry)).flatten())
+            .collect();
+        // Profile identity is independent of Windows' notification-badge
+        // preference. Groups retain their original, already badged tile icons.
+        let overlays: Vec<_> = self
+            .entries
+            .iter()
+            .zip(&native_overlays)
+            .map(|(entry, native)| {
+                native.clone().or_else(|| {
+                    (entry.role == Role::App)
+                        .then(|| entry.id.as_deref().and_then(|id| self.icons.avatar(id)))
+                        .flatten()
+                })
+            })
+            .collect();
+        // Then the badge Windows keeps for the app (issue #74), a count or a
+        // dot; then the bare attention dot.
+        let counts: Vec<_> = self
+            .entries
+            .iter()
+            .zip(&native_overlays)
+            .map(|(entry, overlay)| {
+                (shown && overlay.is_none())
+                    .then(|| entry_badge(&self.badge_counts, entry))
+                    .flatten()
+            })
+            .collect();
+        if let Some(stage) = &mut self.stage {
+            stage
+                .scene
+                .set_overlays(&self.gfx, overlays.iter().cloned())?;
+            stage.scene.set_counts(&self.gfx, counts.iter().copied())?;
+            // Not a badge: shown whatever Windows' badge setting says, as
+            // the taskbar does.
+            stage.scene.set_progress(
+                &self.gfx,
+                self.entries
+                    .iter()
+                    .map(|entry| entry_progress(&self.windows, entry)),
+            )?;
+            stage.scene.set_attention(
+                &self.gfx,
+                self.entries.iter().zip(&native_overlays).zip(&counts).map(
+                    |((entry, overlay), count)| {
+                        shown
+                            && overlay.is_none()
+                            && count.is_none()
+                            && entry_has_attention(&self.attention, &self.windows, entry)
+                    },
+                ),
+            )?;
+        }
+        if let Some(view) = &mut self.group_view {
+            view.set_attention(&self.gfx, |id| {
+                self.attention_enabled && app_has_attention(&self.attention, &self.windows, id)
+            })?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn taskbar_preferences_changed(&mut self) -> Result<()> {
+        if let Some(watch) = &mut self.badge_watch {
+            watch.arm();
+        }
+        let enabled = status::taskbar_badges_enabled();
+        if self.attention_enabled != enabled {
+            self.attention_enabled = enabled;
+            self.attention.clear();
+            self.sync_taskband();
+            self.sync_badge_visuals()?;
+            self.render()?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn forget_attention(&mut self, hwnd: isize) -> Result<()> {
+        if self.attention.acknowledge(hwnd) {
+            self.sync_badge_visuals()?;
+            self.render()?;
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod attention_tests {
+    use super::super::{HSHELL_FLASH, window_id};
+    use super::*;
+    use timphop_core::layout::ItemKind;
+    use windows::{
+        Win32::UI::WindowsAndMessaging::{
+            CreateWindowExW, DispatchMessageW, MSG, PM_REMOVE, PeekMessageW,
+            RegisterShellHookWindow, RegisterWindowMessageW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+            WS_POPUP,
+        },
+        core::w,
+    };
+
+    #[test]
+    fn attention_reaches_apps_groups_and_minimized_thumbnails_without_clearing_other_windows() {
+        let windows = [
+            TrackedWindow {
+                hwnd: 7,
+                app_id: "chat".into(),
+                minimized: true,
+            },
+            TrackedWindow {
+                hwnd: 8,
+                app_id: "chat".into(),
+                minimized: false,
+            },
+        ];
+        let mut attention = Attention::default();
+        attention.request(7, 2);
+        let app = Entry {
+            kind: ItemKind::Icon,
+            id: Some("chat".into()),
+            role: Role::App,
+            running: true,
+            members: Vec::new(),
+        };
+        let group = Entry {
+            id: Some("group:chat".into()),
+            role: Role::Group,
+            members: vec!["chat".into()],
+            ..app.clone()
+        };
+        let thumbnail = Entry {
+            id: Some(window_id(7)),
+            role: Role::Window,
+            ..app.clone()
+        };
+        assert!(entry_has_attention(&attention, &windows, &app));
+        assert!(entry_has_attention(&attention, &windows, &group));
+        assert!(entry_has_attention(&attention, &windows, &thumbnail));
+        assert_eq!(active_attention_window(&windows, 7), 0);
+        attention.acknowledge(active_attention_window(&windows, 8));
+        assert!(entry_has_attention(&attention, &windows, &app));
+        attention.acknowledge(7);
+        assert!(!entry_has_attention(&attention, &windows, &group));
+    }
+
+    #[test]
+    #[ignore = "Requires Explorer's shell hooks; uses only off-screen test-owned windows"]
+    fn native_flash_request_produces_the_shell_event_used_by_dock_badges() -> Result<()> {
+        use std::time::Duration;
+        use windows::Win32::UI::WindowsAndMessaging::{
+            DeregisterShellHookWindow, DestroyWindow, FLASHW_STOP, FLASHW_TRAY, FLASHWINFO,
+            FlashWindowEx, SW_SHOWNOACTIVATE, ShowWindow, WS_EX_APPWINDOW, WS_OVERLAPPEDWINDOW,
+        };
+        struct Window(HWND);
+        impl Drop for Window {
+            fn drop(&mut self) {
+                unsafe {
+                    let _ = DeregisterShellHookWindow(self.0);
+                    let _ = DestroyWindow(self.0);
+                }
+            }
+        }
+        let receiver = Window(unsafe {
+            CreateWindowExW(
+                WS_EX_TOOLWINDOW,
+                w!("STATIC"),
+                w!("Muelle badge receiver test"),
+                WS_POPUP,
+                -32000,
+                -32000,
+                80,
+                40,
+                None,
+                None,
+                None,
+                None,
+            )?
+        });
+        let source = Window(unsafe {
+            CreateWindowExW(
+                WS_EX_APPWINDOW | WS_EX_NOACTIVATE,
+                w!("STATIC"),
+                w!("Muelle native attention test"),
+                WS_OVERLAPPEDWINDOW,
+                -32000,
+                -32000,
+                160,
+                120,
+                None,
+                None,
+                None,
+                None,
+            )?
+        });
+        let message = unsafe {
+            RegisterShellHookWindow(receiver.0).ok()?;
+            let _ = ShowWindow(source.0, SW_SHOWNOACTIVATE);
+            RegisterWindowMessageW(w!("SHELLHOOK"))
+        };
+        let pump = |duration: Duration| {
+            let until = Instant::now() + duration;
+            let mut found = false;
+            while Instant::now() < until {
+                let mut event = MSG::default();
+                while unsafe { PeekMessageW(&mut event, None, 0, 0, PM_REMOVE) }.as_bool() {
+                    found |= event.hwnd == receiver.0
+                        && event.message == message
+                        && event.wParam.0 == HSHELL_FLASH
+                        && event.lParam.0 == source.0.0 as isize;
+                    unsafe {
+                        DispatchMessageW(&event);
+                    }
+                }
+                if found {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            found
+        };
+        pump(Duration::from_millis(350));
+        let mut info = FLASHWINFO {
+            cbSize: size_of::<FLASHWINFO>() as u32,
+            hwnd: source.0,
+            dwFlags: FLASHW_TRAY,
+            uCount: 2,
+            dwTimeout: 100,
+        };
+        unsafe {
+            let _ = FlashWindowEx(&info);
+        }
+        let found = pump(Duration::from_secs(2));
+        info.dwFlags = FLASHW_STOP;
+        unsafe {
+            let _ = FlashWindowEx(&info);
+        }
+        assert!(found, "Explorer did not publish the native attention event");
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod performance_tests {
+    use super::super::BinQueryGate;
+
+    #[test]
+    fn recycle_notifications_share_one_scan_and_preserve_the_last_change() {
+        let gate = BinQueryGate::new();
+        assert!(gate.request());
+        gate.begin_pass();
+        for _ in 0..10_000 {
+            assert!(!gate.request());
+        }
+        assert!(gate.needs_another_pass());
+        gate.begin_pass();
+        assert!(!gate.needs_another_pass());
+        assert!(gate.request());
+    }
+
+    #[test]
+    fn quiet_recycle_scan_allows_the_next_independent_scan() {
+        let gate = BinQueryGate::new();
+        assert!(gate.request());
+        gate.begin_pass();
+        assert!(!gate.needs_another_pass());
+        assert!(gate.request());
+    }
+}
+
+#[cfg(test)]
+mod mascot_power_tests {
+    use super::{mascot::Act, power_act};
+
+    #[test]
+    fn initial_power_state_and_repeated_notifications_do_not_play_an_act() {
+        assert_eq!(power_act(None, (Some(true), true), true), None);
+        assert_eq!(
+            power_act(Some((Some(false), true)), (Some(false), true), true),
+            None
+        );
+        assert_eq!(
+            power_act(Some((Some(true), false)), (Some(true), false), true),
+            None
+        );
+    }
+
+    #[test]
+    fn saver_entry_and_charging_have_distinct_acts() {
+        assert_eq!(
+            power_act(Some((Some(false), false)), (Some(false), true), true),
+            Some(Act::Sleepy)
+        );
+        assert_eq!(
+            power_act(Some((Some(false), false)), (Some(true), false), true),
+            Some(Act::Charging)
+        );
+        assert_eq!(
+            power_act(Some((Some(false), false)), (Some(true), true), true),
+            Some(Act::Sleepy)
+        );
+    }
+
+    #[test]
+    fn charging_cooldown_and_unknown_battery_state_suppress_false_plug_events() {
+        assert_eq!(
+            power_act(Some((Some(false), false)), (Some(true), false), false),
+            None
+        );
+        assert_eq!(
+            power_act(Some((None, false)), (Some(true), false), true),
+            None
+        );
+        assert_eq!(
+            power_act(Some((Some(true), true)), (Some(false), false), true),
+            Some(Act::Unplugged)
+        );
+    }
+
+    #[test]
+    fn unplugging_is_not_suppressed_by_charging_cooldown_or_automatic_saver() {
+        assert_eq!(
+            power_act(Some((Some(true), false)), (Some(false), true), false),
+            Some(Act::Unplugged)
+        );
+        assert_eq!(
+            power_act(Some((Some(true), false)), (Some(false), false), false),
+            Some(Act::Unplugged)
+        );
+    }
+
+    #[test]
+    fn missing_or_repeated_power_readings_do_not_announce_a_disconnect() {
+        for (before, now) in [
+            (None, Some(false)),
+            (Some(true), None),
+            (Some(false), Some(false)),
+        ] {
+            assert_eq!(power_act(Some((before, false)), (now, false), true), None);
+        }
+    }
+}
