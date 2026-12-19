@@ -294,3 +294,26 @@ impl GroupLayout {
             bounds,
             fan: false,
             icons,
+            cells,
+        }
+    }
+}
+
+fn rect(x: f32, y: f32, width: f32, height: f32) -> RECT {
+    RECT {
+        left: x.round() as i32,
+        top: y.round() as i32,
+        right: (x + width).round() as i32,
+        bottom: (y + height).round() as i32,
+    }
+}
+
+fn contains(rect: RECT, point: POINT) -> bool {
+    point.x >= rect.left && point.x < rect.right && point.y >= rect.top && point.y < rect.bottom
+}
+
+fn v2(x: f32, y: f32) -> Vector2 {
+    Vector2 { X: x, Y: y }
+}
+
+f
