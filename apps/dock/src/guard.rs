@@ -456,3 +456,313 @@ fn probe(pid: u32) -> Probe {
             LPARAM(0),
             SMTO_ABORTIFHUNG | SMTO_ERRORONEXIT,
             PING_TIMEOUT_MS,
+            None,
+        )
+        .0 != 0;
+        if answered {
+            Probe::Answered
+        } else {
+            Probe::Hung
+        }
+    }
+}
+
+fn restore_desktop() {
+    // If the dock exited cleanly, repeating its restoration is harmless.
+    taskbar::give_back_on_exit();
+    // And the taskbar's overlay calls, if the dock still held them.
+    timphop_shell::taskband::restore_after_exit();
+    // The dock turns off window transitions while it runs (genie effect); if
+    // it died without restoring them, do it here.
+    // The opt-in workspace mode can also have calmed windows on other desktops.
+    for window in WindowTracker::default().list_with_workspaces(true) {
+        set_window_transitions(window.hwnd, true);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{os::windows::io::AsRawHandle, process::Child};
+
+    struct TestChild(Child);
+
+    impl TestChild {
+        fn spawn(mode: &str) -> Result<Self> {
+            Ok(Self(
+                Command::new(env::current_exe()?)
+                    .args(["--exact", "guard::tests::recovery_child", "--nocapture"])
+                    .env("MUELLE_RECOVERY_TEST_CHILD", mode)
+                    .spawn()?,
+            ))
+        }
+
+        fn handle(&self) -> HANDLE {
+            HANDLE(self.0.as_raw_handle())
+        }
+    }
+
+    impl Drop for TestChild {
+        fn drop(&mut self) {
+            let _ = self.0.kill();
+            let _ = self.0.wait();
+        }
+    }
+
+    #[test]
+    fn recovery_child() -> Result<()> {
+        // Runs only in a dedicated child created by these tests, never the
+        // user's dock or Explorer. No windows or shell settings are changed.
+        let mode = env::var("MUELLE_RECOVERY_TEST_CHILD").unwrap_or_default();
+        if mode == "access-violation-status" {
+            // Model Windows' reported exit code without corrupting memory or
+            // generating a WER dump on the developer's machine.
+            std::process::exit(0xC0000005u32 as i32);
+        }
+        if mode == "blocked" {
+            std::thread::sleep(Duration::from_secs(30));
+        }
+        if mode == "graphics-first" || mode == "graphics-repeat" {
+            use windows::Win32::{
+                Foundation::{D2DERR_RECREATE_TARGET, E_ACCESSDENIED},
+                UI::WindowsAndMessaging::{MSG, PM_NOREMOVE, PM_REMOVE, PeekMessageW, WM_QUIT},
+            };
+            let pid = std::process::id();
+            let event =
+                unsafe { Owned::new(CreateEventW(None, true, false, &recovery_event(pid))?) };
+            let _ready = unsafe { Owned::new(CreateEventW(None, true, true, &ready_event(pid))?) };
+            let mut message = MSG::default();
+            unsafe {
+                let _ = PeekMessageW(&mut message, None, 0, 0, PM_NOREMOVE);
+            }
+            crate::recovery::configure(mode == "graphics-repeat");
+            crate::recovery::graphics_error(
+                &windows::core::Error::from_hresult(E_ACCESSDENIED).into(),
+            );
+            assert!(!unsafe { PeekMessageW(&mut message, None, 0, 0, PM_REMOVE) }.as_bool());
+            let error =
+                anyhow::Error::from(windows::core::Error::from_hresult(D2DERR_RECREATE_TARGET))
+                    .context("simulated drawing loss");
+            crate::recovery::graphics_error(&error);
+            let expected = if mode == "graphics-first" {
+                WAIT_OBJECT_0
+            } else {
+                WAIT_TIMEOUT
+            };
+            assert_eq!(unsafe { WaitForSingleObject(*event, 0) }, expected);
+            assert!(unsafe { PeekMessageW(&mut message, None, 0, 0, PM_REMOVE) }.as_bool());
+            assert_eq!(message.message, WM_QUIT);
+            // Errors bubbling up through several drawing/dispatch boundaries
+            // must not enqueue another quit or request another recovery.
+            crate::recovery::graphics_error(&error);
+            assert!(!unsafe { PeekMessageW(&mut message, None, 0, 0, PM_REMOVE) }.as_bool());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn device_loss_requests_recovery_but_a_repeated_loss_only_quits() -> Result<()> {
+        for mode in ["graphics-first", "graphics-repeat"] {
+            let mut child = TestChild::spawn(mode)?;
+            assert_eq!(
+                unsafe { WaitForSingleObject(child.handle(), 5_000) },
+                WAIT_OBJECT_0
+            );
+            assert!(child.0.try_wait()?.is_some_and(|status| status.success()));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn recovery_channel_wakes_without_a_responsive_ui() -> Result<()> {
+        let pid = std::process::id();
+        let restart = unsafe { Owned::new(CreateEventW(None, true, false, &recovery_event(pid))?) };
+        let _ready = unsafe { Owned::new(CreateEventW(None, true, true, &ready_event(pid))?) };
+        request_restart(pid)?;
+        assert_eq!(unsafe { WaitForSingleObject(*restart, 0) }, WAIT_OBJECT_0);
+        Ok(())
+    }
+
+    #[test]
+    fn normal_exit_does_not_restart_but_a_simultaneous_recovery_request_does() -> Result<()> {
+        let child = TestChild::spawn("exit")?;
+        let request = unsafe { Owned::new(CreateEventW(None, true, false, None)?) };
+        assert_eq!(
+            unsafe { WaitForSingleObject(child.handle(), 5_000) },
+            WAIT_OBJECT_0
+        );
+        assert!(!watch(child.0.id(), child.handle(), *request, false)?);
+        unsafe { SetEvent(*request)? };
+        assert!(watch(child.0.id(), child.handle(), *request, false)?);
+        Ok(())
+    }
+
+    #[test]
+    fn the_taskbar_waits_for_a_guard_that_has_confirmed_it_is_watching() -> Result<()> {
+        // A PID no real process has here, so parallel tests cannot share the event.
+        let pid = u32::MAX - 0x4D55;
+        // No channel yet (the guard is still being launched): never ready.
+        assert!(!wait_ready_for(pid, Duration::from_millis(20)));
+        let ready = unsafe { Owned::new(CreateEventW(None, true, false, &ready_event(pid))?) };
+        // The channel exists but the guard has not opened it: still not ready.
+        assert!(!wait_ready_for(pid, Duration::from_millis(20)));
+        // A guard waiting for its launch is woken as soon as it confirms.
+        let waiter = std::thread::spawn(move || wait_ready_for(pid, Duration::from_secs(5)));
+        std::thread::sleep(Duration::from_millis(30));
+        unsafe { SetEvent(*ready)? };
+        let woken = waiter
+            .join()
+            .map_err(|_| anyhow::anyhow!("the waiting thread panicked"))?;
+        assert!(woken);
+        Ok(())
+    }
+
+    #[test]
+    fn native_failure_status_does_not_create_an_unbounded_restart_loop() -> Result<()> {
+        let child = TestChild::spawn("access-violation-status")?;
+        let request = unsafe { Owned::new(CreateEventW(None, true, false, None)?) };
+        assert_eq!(
+            unsafe { WaitForSingleObject(child.handle(), 5_000) },
+            WAIT_OBJECT_0
+        );
+        let mut code = 0;
+        unsafe {
+            GetExitCodeProcess(child.handle(), &mut code)?;
+        }
+        assert_eq!(code, 0xC0000005);
+        assert!(!watch(child.0.id(), child.handle(), *request, false)?);
+        Ok(())
+    }
+
+    #[test]
+    fn blocked_process_is_stopped_with_a_deadline_before_replacement() -> Result<()> {
+        let child = TestChild::spawn("blocked")?;
+        assert!(stop_dock(child.0.id(), child.handle(), 100)?);
+        assert_eq!(
+            unsafe { WaitForSingleObject(child.handle(), 0) },
+            WAIT_OBJECT_0
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn intermittent_delay_does_not_restore_the_taskbar() {
+        let mut health = Health::default();
+        for _ in 0..3 {
+            assert_eq!(health.observe(Probe::Hung), Verdict::Fine);
+        }
+        assert_eq!(health.observe(Probe::Answered), Verdict::Fine);
+        for _ in 0..3 {
+            assert_eq!(health.observe(Probe::Hung), Verdict::Fine);
+        }
+    }
+
+    #[test]
+    fn sustained_hang_restores_once_until_recovery() {
+        let mut health = Health::default();
+        for _ in 0..3 {
+            assert_eq!(health.observe(Probe::Hung), Verdict::Fine);
+        }
+        assert_eq!(health.observe(Probe::Hung), Verdict::RestoreTaskbar);
+        assert_eq!(health.observe(Probe::Hung), Verdict::Fine);
+        assert_eq!(health.observe(Probe::Answered), Verdict::Fine);
+        for _ in 0..3 {
+            assert_eq!(health.observe(Probe::Hung), Verdict::Fine);
+        }
+        assert_eq!(health.observe(Probe::Hung), Verdict::RestoreTaskbar);
+    }
+
+    #[test]
+    fn a_hang_that_lasts_replaces_the_dock_once() {
+        let mut health = Health::default();
+        let verdicts: Vec<Verdict> = (0..MISSES_BEFORE_REPLACE + 3)
+            .map(|_| health.observe(Probe::Hung))
+            .collect();
+        let at = |verdict: Verdict| verdicts.iter().position(|seen| *seen == verdict);
+        assert_eq!(
+            at(Verdict::RestoreTaskbar),
+            Some(usize::from(MISSES_BEFORE_RESTORE) - 1)
+        );
+        assert_eq!(
+            at(Verdict::Replace),
+            Some(usize::from(MISSES_BEFORE_REPLACE) - 1)
+        );
+        assert_eq!(
+            verdicts
+                .iter()
+                .filter(|seen| **seen == Verdict::Replace)
+                .count(),
+            1
+        );
+        // A dock that answers again starts over: no replacement is pending.
+        assert_eq!(health.observe(Probe::Answered), Verdict::Fine);
+        for _ in 1..MISSES_BEFORE_RESTORE {
+            assert_eq!(health.observe(Probe::Hung), Verdict::Fine);
+        }
+    }
+
+    #[test]
+    fn a_dock_without_its_window_is_never_replaced() {
+        let mut health = Health::default();
+        let verdicts: Vec<Verdict> = (0..MISSES_BEFORE_REPLACE * 2)
+            .map(|_| health.observe(Probe::NoWindow))
+            .collect();
+        assert!(verdicts.contains(&Verdict::RestoreTaskbar));
+        assert!(!verdicts.contains(&Verdict::Replace));
+        // A hang counts from when the window is there and stops answering.
+        for _ in 1..MISSES_BEFORE_REPLACE {
+            assert_ne!(health.observe(Probe::Hung), Verdict::Replace);
+        }
+        assert_eq!(health.observe(Probe::Hung), Verdict::Replace);
+    }
+
+    #[test]
+    fn a_replacement_that_hangs_again_soon_is_not_relaunched() {
+        use crate::recovery::can_restart;
+        assert!(can_restart(false, Duration::ZERO, REPLACE_AGAIN_AFTER));
+        assert!(!can_restart(
+            true,
+            Duration::from_secs(70),
+            REPLACE_AGAIN_AFTER
+        ));
+        assert!(can_restart(true, REPLACE_AGAIN_AFTER, REPLACE_AGAIN_AFTER));
+    }
+
+    #[test]
+    fn a_running_process_without_a_debugger_is_not_reported_as_debugged() -> Result<()> {
+        let child = TestChild::spawn("blocked")?;
+        assert!(!debugger_attached(child.handle()));
+        Ok(())
+    }
+
+    #[test]
+    fn detached_guard_launch_tries_job_breakaway_and_falls_back_when_denied() -> Result<()> {
+        let mut seen = Vec::new();
+        spawn_with_breakaway(|flags| {
+            seen.push(flags);
+            if flags & CREATE_BREAKAWAY_FROM_JOB != 0 {
+                Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied))
+            } else {
+                Ok(())
+            }
+        })?;
+        assert_eq!(
+            seen,
+            vec![
+                DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_BREAKAWAY_FROM_JOB,
+                DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP,
+            ]
+        );
+
+        let mut single = Vec::new();
+        spawn_with_breakaway(|flags| {
+            single.push(flags);
+            Ok(())
+        })?;
+        assert_eq!(
+            single,
+            vec![DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_BREAKAWAY_FROM_JOB]
+        );
+        Ok(())
+    }
+}
