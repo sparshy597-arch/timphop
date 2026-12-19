@@ -1126,4 +1126,470 @@ fn run(
                     local.stop_and_release();
                     local_candidate.observe(local_always_visible, false, local_candidate.started);
                     if let Some(done) = ack {
-                        let _
+                        let _ = done.try_send(());
+                    }
+                }
+            }
+        }
+
+        let local_visible = local_always_visible || local.is_playing() || local.has_loaded_song();
+        if local_visible {
+            if local.poll_events(make_local_wake()) {
+                let order = if local.is_playing() {
+                    events.order.fetch_add(1, Ordering::AcqRel) + 1
+                } else {
+                    local_candidate.started
+                };
+                local_candidate.observe(true, local.is_playing(), order);
+            } else {
+                local_candidate.observe(true, local.is_playing(), local_candidate.started);
+            }
+        } else {
+            local_candidate.observe(false, false, 0);
+        }
+
+        if dirty & SESSION != 0
+            && let Some(manager) = &manager
+            && let Ok(sessions) = manager.GetSessions()
+        {
+            let sessions: Vec<_> = sessions.into_iter().collect();
+            players.retain(|player| sessions.contains(&player.session));
+            for session in sessions {
+                if !players.iter().any(|player| player.session == session) {
+                    next_id += 1;
+                    let player = Current::new(session, next_id, events);
+                    // At startup recency is unknown; Windows breaks ties. A
+                    // newly connected player later can take over if playing.
+                    if initialized {
+                        player.playback_order.fetch_max(
+                            events.order.fetch_add(1, Ordering::AcqRel) + 1,
+                            Ordering::Release,
+                        );
+                    }
+                    players.push(player);
+                }
+            }
+            initialized = true;
+        }
+        let mut external_started_playing = false;
+        for player in &mut players {
+            let changed = player.dirty.swap(0, Ordering::AcqRel);
+            player.needs_track |= changed & TRACK != 0;
+            if changed & PLAYBACK != 0 {
+                let was_playing = player.choice.playing;
+                let status = player
+                    .session
+                    .GetPlaybackInfo()
+                    .and_then(|info| info.PlaybackStatus())
+                    .ok();
+                let now_playing = status == Some(Status::Playing);
+                if now_playing && !was_playing {
+                    external_started_playing = true;
+                }
+                player.choice.observe(
+                    matches!(
+                        status,
+                        Some(Status::Playing | Status::Paused | Status::Changing)
+                    ),
+                    now_playing,
+                    player.playback_order.load(Ordering::Acquire),
+                );
+            }
+        }
+        if external_started_playing && local.is_playing() {
+            local.pause();
+            local_candidate.observe(local_visible, false, local_candidate.started);
+        }
+
+        let mut candidates: Vec<_> = players.iter().map(|player| player.choice).collect();
+        if local_visible {
+            candidates.push(local_candidate);
+        }
+        let system = manager
+            .as_ref()
+            .and_then(|manager| manager.GetCurrentSession().ok())
+            .and_then(|session| {
+                players
+                    .iter()
+                    .find(|player| player.session == session)
+                    .map(|player| player.choice.id)
+            });
+        if local_requested_focus {
+            selection.select(
+                LOCAL_PLAYER_ID,
+                events.order.load(Ordering::Acquire),
+                &candidates,
+            );
+        } else if let Some((id, order)) = requests
+            .selection
+            .lock()
+            .ok()
+            .and_then(|mut choice| choice.take())
+        {
+            selection.select(id, order, &candidates);
+        }
+        let previous = selection.selected;
+        let selected = selection.update(&candidates, system);
+        let switched = previous != selected;
+        let progress = progress.load(Ordering::Acquire);
+        for player in &mut players {
+            player.watch_timeline(progress && Some(player.choice.id) == selected, events);
+        }
+        let mut available: Vec<_> = players
+            .iter()
+            .filter(|player| player.choice.available)
+            .map(|player| Player {
+                id: player.choice.id,
+                name: player.name.clone(),
+                playing: player.choice.playing,
+            })
+            .collect();
+        if local_visible {
+            available.push(Player {
+                id: LOCAL_PLAYER_ID,
+                name: crate::strings::text().media_title.to_owned(),
+                playing: local.is_playing(),
+            });
+        }
+
+        let mut current = players
+            .iter_mut()
+            .find(|player| Some(player.choice.id) == selected);
+        if let Some(active) = &mut current
+            && (switched || active.needs_track)
+        {
+            generation = generation.wrapping_add(1);
+            active.update_track();
+            active.needs_track = false;
+        }
+        let latest = if selected == Some(LOCAL_PLAYER_ID) && local_visible {
+            let mut track = local.snapshot(progress);
+            track.players = available;
+            Some(track)
+        } else {
+            current
+                .as_ref()
+                .and_then(|active| active.snapshot(generation, progress))
+                .map(|mut track| {
+                    track.players = available;
+                    track
+                })
+        };
+
+        let mut notify_ui = false;
+        let latest_library = local.library_snapshot();
+        if let Ok(mut lib) = library.lock()
+            && *lib != latest_library
+        {
+            *lib = latest_library;
+            notify_ui = true;
+        }
+        if let Ok(mut snapshot) = state.lock()
+            && *snapshot != latest
+        {
+            *snapshot = latest;
+            notify_ui = true;
+        }
+        if notify_ui {
+            let hwnd = window.load(Ordering::Acquire);
+            if hwnd != 0 {
+                // SAFETY: The worker only posts a value to the live owner.
+                unsafe {
+                    let _ = PostMessageW(Some(HWND(hwnd as *mut _)), message, WPARAM(0), LPARAM(0));
+                }
+            }
+        }
+
+        let mut navigated = false;
+        for (target, control) in requests.buttons.try_iter().take(4) {
+            if window.load(Ordering::Acquire) == 0 {
+                break;
+            }
+            if selected == Some(LOCAL_PLAYER_ID) && local_visible {
+                if target == local.generation {
+                    local.command(control, make_local_wake());
+                    navigated |= matches!(control, Control::Previous | Control::Next);
+                    let order = if local.is_playing() {
+                        events.order.fetch_add(1, Ordering::AcqRel) + 1
+                    } else {
+                        local_candidate.started
+                    };
+                    local_candidate.observe(true, local.is_playing(), order);
+                    events.mark(LOCAL);
+                }
+            } else if target == generation
+                && events.dirty.load(Ordering::Acquire) & (SESSION | TRACK | PLAYBACK) == 0
+                && let Some(manager) = &manager
+                && let Some(active) = &current
+                && session_is_live(manager, &active.session)
+            {
+                active.command(control);
+                navigated |= matches!(control, Control::Previous | Control::Next);
+                if matches!(control, Control::Shuffle | Control::Repeat) {
+                    // Refresh playback state once after a mode change even if a
+                    // player omits a follow-up PlaybackInfoChanged event.
+                    active.dirty.fetch_or(PLAYBACK, Ordering::Release);
+                    events.mark(PLAYBACK);
+                }
+            }
+        }
+        let seek = requests
+            .seek
+            .lock()
+            .ok()
+            .and_then(|mut mailbox| mailbox.pending.take());
+        if let Some(seek) = seek {
+            let accepted = if window.load(Ordering::Acquire) != 0 && !navigated {
+                if selected == Some(LOCAL_PLAYER_ID) && local_visible {
+                    seek.generation == local.generation && local.seek(seek.fraction)
+                } else if seek.generation == generation
+                    && events.dirty.load(Ordering::Acquire) & (SESSION | TRACK | PLAYBACK) == 0
+                    && let Some(manager) = &manager
+                    && let Some(active) = &current
+                    && session_is_live(manager, &active.session)
+                {
+                    active.seek(seek.fraction)
+                } else {
+                    false
+                }
+            } else {
+                false
+            };
+            if let Ok(mut mailbox) = requests.seek.lock() {
+                mailbox.completed = Some((seek.serial, accepted));
+            }
+            // Read once after this user action, including rejection or a player
+            // that omits the timeline event. Never add a polling timer.
+            events.mark(if selected == Some(LOCAL_PLAYER_ID) {
+                LOCAL
+            } else {
+                TIMELINE
+            });
+        }
+    }
+    if let Some(manager) = &manager {
+        if let Some(token) = sessions_event {
+            let _ = manager.RemoveSessionsChanged(token);
+        }
+        if let Some(token) = current_event {
+            let _ = manager.RemoveCurrentSessionChanged(token);
+        }
+    }
+}
+
+#[cfg(test)]
+mod native_probe {
+    use super::*;
+    use anyhow::Context;
+
+    /// Read-only: names an app from the ID Start lists it under, as the
+    /// Explorer's is, without a package's `!`; an unknown ID keeps the
+    /// former fallback.
+    #[test]
+    #[ignore = "reads the Start menu's app list"]
+    fn native_a_session_is_named_after_the_app_start_lists() {
+        // SAFETY: This test's own thread; never uninitialized while it runs.
+        let _ = unsafe {
+            windows::Win32::System::Com::CoInitializeEx(
+                None,
+                windows::Win32::System::Com::COINIT_APARTMENTTHREADED,
+            )
+        };
+        let explorer = source_name("Microsoft.Windows.Explorer");
+        assert!(
+            !explorer.is_empty() && explorer != "Microsoft.Windows",
+            "{explorer}"
+        );
+        assert_eq!(source_name("Muelle.NoSuchApp"), "Muelle");
+    }
+
+    #[test]
+    fn the_player_selector_wraps_and_selection_never_sends_transport_commands() -> anyhow::Result<()>
+    {
+        let mut track = Track::test_fixture();
+        track.player = 1;
+        track.players = vec![
+            Player {
+                id: 1,
+                name: "Spotify".into(),
+                playing: true,
+            },
+            Player {
+                id: 2,
+                name: "Browser".into(),
+                playing: false,
+            },
+            Player {
+                id: 3,
+                name: "Video".into(),
+                playing: true,
+            },
+        ];
+        assert_eq!(track.adjacent_player(-1), Some(3));
+        assert_eq!(track.adjacent_player(1), Some(2));
+        let mut watch = Watch::test_snapshot(track.clone());
+        let (commands, requests) = mpsc::sync_channel(4);
+        watch.commands = commands;
+        watch.select(2);
+        assert_eq!(
+            *watch
+                .selection
+                .lock()
+                .map_err(|_| anyhow::anyhow!("selection poisoned"))?,
+            Some((2, 0))
+        );
+        assert!(
+            requests.try_recv().is_err(),
+            "choosing a player must not pause or play any session"
+        );
+        track.players.truncate(1);
+        assert_eq!(track.adjacent_player(1), None);
+        track.players.clear();
+        assert_eq!(track.adjacent_player(-1), None);
+        Ok(())
+    }
+
+    #[test]
+    fn a_player_switch_invalidates_seek_and_content_even_for_identical_tracks() {
+        let old = Track::test_fixture();
+        let mut other = old.clone();
+        other.player = 2;
+        assert!(!old.same_seek_target(&other));
+        assert!(!old.same_content(&other));
+        assert!(!old.same_item(&other));
+    }
+
+    #[test]
+    fn seeking_respects_nonzero_origins_player_limits_and_invalid_ranges() -> anyhow::Result<()> {
+        let range = SeekRange::new(100, 1100, 300, 900).context("seek range")?;
+        assert_eq!(range.position(0.0), Some(300));
+        assert_eq!(range.position(0.5), Some(600));
+        assert_eq!(range.position(1.0), Some(900));
+        assert_eq!(range.position(-10.0), Some(300));
+        assert_eq!(range.position(10.0), Some(900));
+        assert_eq!(range.position(f64::NAN), None);
+        assert_eq!(range.position(f64::INFINITY), None);
+        for (start, end, min, max) in [
+            (0, 0, 0, 0),
+            (10, 0, 0, 10),
+            (0, 100, 0, 0),
+            (0, 100, 90, 20),
+            (i64::MIN, i64::MAX, 0, 1),
+        ] {
+            assert!(SeekRange::new(start, end, min, max).is_none());
+        }
+        let timeline = Track::test_fixture().timeline.context("fixture")?;
+        let preview = timeline.preview(0.5);
+        assert_eq!(
+            preview.position_at(Instant::now() + Duration::from_secs(90)),
+            Duration::from_secs(120)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn seek_mailbox_keeps_only_the_latest_destination_and_rejects_unavailable_progress()
+    -> anyhow::Result<()> {
+        let track = Track::test_fixture();
+        let watch = Watch::test_snapshot(track.clone());
+        let first = watch.seek(&track, 0.2).context("first seek")?;
+        let last = watch.seek(&track, 0.8).context("last seek")?;
+        assert!(last > first);
+        assert!(watch.seek(&track, f64::NAN).is_none());
+        assert!(watch.seek(&Track::default(), 0.5).is_none());
+        let mut mailbox = watch
+            .seek
+            .lock()
+            .map_err(|_| anyhow::anyhow!("mailbox poisoned"))?;
+        let request = mailbox.pending.take().context("latest destination")?;
+        assert_eq!(request.serial, last);
+        assert_eq!(request.fraction, 0.8);
+        assert_eq!(request.generation, track.generation);
+        assert!(mailbox.pending.is_none());
+        mailbox.completed = Some((last, true));
+        drop(mailbox);
+        assert_eq!(watch.seek_result(last), Some(true));
+        Ok(())
+    }
+
+    #[test]
+    fn skipping_tracks_discards_a_queued_seek_but_pausing_does_not() -> anyhow::Result<()> {
+        let track = Track::test_fixture();
+        let mut watch = Watch::test_snapshot(track.clone());
+        let (commands, requests) = mpsc::sync_channel(4);
+        watch.commands = commands;
+        watch.seek(&track, 0.8).context("queued seek")?;
+        watch.send(&track, Control::Next);
+        assert!(matches!(requests.try_recv(), Ok((_, Control::Next))));
+        assert!(
+            watch
+                .seek
+                .lock()
+                .map_err(|_| anyhow::anyhow!("mailbox poisoned"))?
+                .pending
+                .is_none()
+        );
+        let serial = watch.seek(&track, 0.4).context("seek while paused")?;
+        watch.send(&track, Control::PlayPause);
+        assert!(
+            watch
+                .seek
+                .lock()
+                .map_err(|_| anyhow::anyhow!("mailbox poisoned"))?
+                .pending
+                .is_some_and(|request| request.serial == serial)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn seeks_are_invalidated_by_track_changes_or_updated_seek_limits() {
+        let track = Track::test_fixture();
+        let mut next = track.clone();
+        next.generation += 1; // Same session and even the same title can be a new track.
+        assert!(!track.same_seek_target(&next));
+        next = track.clone();
+        if let Some(timeline) = &mut next.timeline {
+            timeline.seek = SeekRange::new(0, 2_400_000_000, 600_000_000, 2_400_000_000);
+        }
+        assert!(!track.same_seek_target(&next));
+        assert!(
+            track.same_content(&next),
+            "changing only range limits needs no visual rebuild"
+        );
+        next.timeline = None;
+        assert!(
+            !track.same_content(&next),
+            "losing seek support removes the interactive hit area"
+        );
+    }
+
+    #[test]
+    fn progress_uses_source_age_and_playback_rate_then_clamps_at_both_ends() -> anyhow::Result<()> {
+        let mut timeline = Timeline::new(
+            300_000_000,
+            1_500_000_000,
+            450_000_000,
+            Duration::from_secs(5),
+            2.0,
+        )
+        .context("finite playing timeline")?;
+        let anchor = Instant::now();
+        timeline.recorded = anchor;
+        assert_eq!(timeline.position_at(anchor), Duration::from_secs(25));
+        assert_eq!(
+            timeline.position_at(anchor + Duration::from_secs(10)),
+            Duration::from_secs(45)
+        );
+        assert!(timeline.advancing(anchor));
+        assert_eq!(
+            timeline.position_at(anchor + Duration::from_secs(100)),
+            Duration::from_secs(120)
+        );
+        assert!(!timeline.advancing(anchor + Duration::from_secs(100)));
+        timeline.rate = -2.0;
+        assert_eq!(
+            timeline.position_at(anchor + Duration::from_secs(100)),
+            Duration::ZERO
+        );
+        assert!(!timeline.a
