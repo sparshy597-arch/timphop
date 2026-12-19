@@ -1073,3 +1073,371 @@ fn tinted(icon: &IconImage, value: u8) -> IconImage {
         bgra,
     }
 }
+
+/// The label without its `&` marker, and the letter it marked.
+fn strip_mnemonic(label: &str) -> (String, Option<char>) {
+    let mut text = String::with_capacity(label.len());
+    let mut mnemonic = None;
+    let mut chars = label.chars();
+    while let Some(c) = chars.next() {
+        if c != '&' {
+            text.push(c);
+            continue;
+        }
+        match chars.next() {
+            Some('&') => text.push('&'),
+            Some(next) => {
+                mnemonic.get_or_insert(next.to_lowercase().next().unwrap_or(next));
+                text.push(next);
+            }
+            None => {}
+        }
+    }
+    (text, mnemonic)
+}
+
+/// The user's accent color, as macOS highlights menus with its own.
+fn accent() -> Color {
+    timphop_shell::system::accent_color()
+        .map_or(rgba(10, 132, 255, 255), |[r, g, b]| rgba(r, g, b, 255))
+}
+
+fn rgba(r: u8, g: u8, b: u8, a: u8) -> Color {
+    Color {
+        A: a,
+        R: r,
+        G: g,
+        B: b,
+    }
+}
+
+fn add_sprite(
+    layers: &windows::UI::Composition::VisualCollection,
+    brush: windows::UI::Composition::CompositionBrush,
+    x: f32,
+    y: f32,
+    width: f32,
+    height: f32,
+) -> Result<()> {
+    let compositor = layers.Compositor()?;
+    let sprite = compositor.CreateSpriteVisual()?;
+    sprite.SetBrush(&brush)?;
+    sprite.SetOffset(Vector3::new(x, y, 0.0))?;
+    sprite.SetSize(Vector2::new(width, height))?;
+    layers.InsertAtTop(&sprite)?;
+    Ok(())
+}
+
+/* ---------------------------------------------------------- Native menu */
+
+fn show_native(
+    owner: HWND,
+    items: &[MenuItem],
+    anchor: POINT,
+    dark: bool,
+    placement: Placement,
+) -> Option<u32> {
+    apply_theme(dark);
+    // SAFETY: The menu is destroyed before returning, and strings live through each call.
+    unsafe {
+        let menu = CreatePopupMenu().ok()?;
+        for item in items {
+            let _ = match item {
+                MenuItem::Separator => AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null()),
+                MenuItem::Header(title) => AppendMenuW(
+                    menu,
+                    MF_STRING | MF_GRAYED,
+                    0,
+                    &HSTRING::from(title.replace('&', "&&")),
+                ),
+                MenuItem::Action {
+                    command,
+                    label,
+                    checked,
+                    enabled,
+                    ..
+                } => {
+                    let mut flags = MF_STRING;
+                    if *checked {
+                        flags |= MF_CHECKED;
+                    }
+                    if !*enabled {
+                        flags |= MF_GRAYED;
+                    }
+                    AppendMenuW(
+                        menu,
+                        flags,
+                        *command as usize,
+                        &HSTRING::from(label.as_str()),
+                    )
+                }
+            };
+        }
+
+        // Without making the window foreground, TrackPopupMenu does not dismiss
+        // the menu when the user clicks outside it.
+        let previous = GetForegroundWindow();
+        let _ = SetForegroundWindow(owner);
+        let chosen = TrackPopupMenuEx(
+            menu,
+            (TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON | placement.native_flags()).0,
+            anchor.x,
+            anchor.y,
+            owner,
+            None,
+        );
+        let _ = PostMessageW(Some(owner), WM_NULL, WPARAM(0), LPARAM(0));
+        let _ = DestroyMenu(menu);
+
+        let chosen = u32::try_from(chosen.0).ok().filter(|&command| command != 0);
+        if GetForegroundWindow() == owner {
+            let _ = SetForegroundWindow(previous);
+        }
+        chosen
+    }
+}
+
+/// Windows has no public API for dark Win32 menus, so this uses `uxtheme.dll`
+/// functions by ordinal, as Windows Terminal and Notepad++ do. If unavailable
+/// on another Windows version, the menu remains light.
+pub fn apply_theme(dark: bool) {
+    type SetPreferredAppMode = unsafe extern "system" fn(i32) -> i32;
+    type FlushMenuThemes = unsafe extern "system" fn();
+    const FORCE_DARK: i32 = 2;
+    const FORCE_LIGHT: i32 = 3;
+
+    static FUNCTIONS: OnceLock<Option<(SetPreferredAppMode, FlushMenuThemes)>> = OnceLock::new();
+    let functions = FUNCTIONS.get_or_init(|| {
+        // SAFETY: Functions exported at these ordinals have these signatures
+        // since Windows 10 1903, and the library is never unloaded.
+        unsafe {
+            let module = LoadLibraryW(w!("uxtheme.dll")).ok()?;
+            let set = GetProcAddress(module, PCSTR(135 as *const u8))?;
+            let flush = GetProcAddress(module, PCSTR(136 as *const u8))?;
+            Some((
+                std::mem::transmute::<unsafe extern "system" fn() -> isize, SetPreferredAppMode>(
+                    set,
+                ),
+                std::mem::transmute::<unsafe extern "system" fn() -> isize, FlushMenuThemes>(flush),
+            ))
+        }
+    });
+    if let Some((set, flush)) = functions {
+        // SAFETY: The function is resolved from the loaded module using its documented ordinal.
+        unsafe {
+            set(if dark { FORCE_DARK } else { FORCE_LIGHT });
+            flush();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "Private compositor surfaces only; no visible menu, focus or settings changes"]
+    fn native_context_menu_materials_keep_one_backdrop_and_honor_solid_fallbacks() -> Result<()> {
+        use crate::appearance::Material;
+        use windows::{
+            UI::Composition::{
+                CompositionBackdropBrush, CompositionColorBrush, CompositionLinearGradientBrush,
+                SpriteVisual,
+            },
+            Win32::System::WinRT::{
+                CreateDispatcherQueueController, DQTAT_COM_STA, DQTYPE_THREAD_CURRENT,
+                DispatcherQueueOptions,
+            },
+        };
+        fn inspect(root: &ContainerVisual) -> Result<(usize, usize, Vec<Color>)> {
+            let (mut backdrop, mut gradients, mut colors) = (0, 0, Vec::new());
+            if let Ok(sprite) = root.cast::<SpriteVisual>()
+                && let Ok(brush) = sprite.Brush()
+            {
+                backdrop += usize::from(brush.cast::<CompositionBackdropBrush>().is_ok());
+                gradients += usize::from(brush.cast::<CompositionLinearGradientBrush>().is_ok());
+                if let Ok(color) = brush.cast::<CompositionColorBrush>() {
+                    colors.push(color.Color()?);
+                }
+            }
+            for child in root.Children()? {
+                if let Ok(container) = child.cast::<ContainerVisual>() {
+                    let (b, g, c) = inspect(&container)?;
+                    backdrop += b;
+                    gradients += g;
+                    colors.extend(c);
+                }
+            }
+            Ok((backdrop, gradients, colors))
+        }
+        let _queue = unsafe {
+            CreateDispatcherQueueController(DispatcherQueueOptions {
+                dwSize: size_of::<DispatcherQueueOptions>() as u32,
+                threadType: DQTYPE_THREAD_CURRENT,
+                apartmentType: DQTAT_COM_STA,
+            })?
+        };
+        let gfx = Gfx::new()?;
+        for material in Material::ALL {
+            for light in [false, true] {
+                for glass in crate::appearance::Glass::ALL {
+                    for scale in [1.0, 1.5, 2.0] {
+                        let root = gfx.compositor.CreateContainerVisual()?;
+                        let look = Look {
+                            material,
+                            light,
+                            glass,
+                        };
+                        draw_popup_background(
+                            &gfx,
+                            &root.Children()?,
+                            look,
+                            280.0 * scale,
+                            300.0 * scale,
+                            scale,
+                        )?;
+                        assert_eq!(root.Children()?.Count()?, 1);
+                        let (backdrops, gradients, colors) = inspect(&root)?;
+                        assert_eq!(backdrops, usize::from(glass.has_backdrop()));
+                        assert_eq!(
+                            gradients,
+                            2 * usize::from(
+                                material == Material::LiquidGlass && glass.is_translucent()
+                            )
+                        );
+                        assert_eq!(colors.len(), 1);
+                        assert_eq!(colors[0].A == 255, !glass.is_translucent());
+                        let expected = Theme::for_popup_look(look)
+                            .fills(&gfx)?
+                            .into_iter()
+                            .find_map(|brush| brush.cast::<CompositionColorBrush>().ok())
+                            .ok_or_else(|| anyhow::anyhow!("missing shared panel tint"))?
+                            .Color()?;
+                        assert_eq!(colors[0], expected);
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn icon(pixels: &[[u8; 4]]) -> IconImage {
+        IconImage {
+            width: pixels.len() as u32,
+            height: 1,
+            bgra: pixels.concat(),
+        }
+    }
+
+    #[test]
+    fn only_white_glyphs_are_tinted_and_keep_their_shape() {
+        // Premultiplied: half-transparent white is 128 in every channel.
+        let glyph = icon(&[[255, 255, 255, 255], [128, 128, 128, 128], [0, 0, 0, 0]]);
+        assert!(is_white_glyph(&glyph));
+        assert!(!is_white_glyph(&icon(&[
+            [255, 255, 255, 255],
+            [200, 40, 0, 255]
+        ])));
+        assert!(!is_white_glyph(&icon(&[[0, 0, 0, 0]])));
+        let dark = tinted(&glyph, 0x1F);
+        assert_eq!(dark.bgra[..4], [0x1F, 0x1F, 0x1F, 255]);
+        assert_eq!(dark.bgra[7], 128);
+        assert_eq!(dark.bgra[8..], [0, 0, 0, 0]);
+    }
+
+    #[test]
+    #[ignore = "Requires an interactive Windows desktop; briefly opens a menu"]
+    fn keyboard_menu_opens_below_its_anchor_and_returns_the_selected_layout() -> Result<()> {
+        use windows::Win32::{
+            System::WinRT::{
+                CreateDispatcherQueueController, DQTAT_COM_STA, DQTYPE_THREAD_CURRENT,
+                DispatcherQueueOptions,
+            },
+            UI::WindowsAndMessaging::GetWindowRect,
+        };
+        let _queue = unsafe {
+            CreateDispatcherQueueController(DispatcherQueueOptions {
+                dwSize: size_of::<DispatcherQueueOptions>() as u32,
+                threadType: DQTYPE_THREAD_CURRENT,
+                apartmentType: DQTAT_COM_STA,
+            })?
+        };
+        let gfx = Gfx::new()?;
+        let owner = unsafe {
+            CreateWindowExW(
+                Default::default(),
+                w!("STATIC"),
+                w!("Muelle menu test"),
+                WS_POPUP,
+                0,
+                0,
+                1,
+                1,
+                None,
+                None,
+                None,
+                None,
+            )?
+        };
+        let result = (|| -> Result<()> {
+            let anchor = POINT { x: 600, y: 60 };
+            let previous = unsafe { GetForegroundWindow() };
+            let popup = Popup::open(
+                &gfx,
+                owner,
+                &[
+                    MenuItem::action(1, "Español"),
+                    MenuItem::action(2, "English"),
+                ],
+                anchor,
+                Look {
+                    material: crate::appearance::Material::Standard,
+                    light: false,
+                    glass: crate::appearance::Glass::Blurred,
+                },
+                Placement::Below,
+                None,
+            )?;
+            let mut bounds = RECT::default();
+            unsafe {
+                GetWindowRect(popup.hwnd, &mut bounds)?;
+                // Exercise the popup's real modal path without injecting any
+                // keyboard input into the user's application.
+                PostMessageW(
+                    Some(popup.hwnd),
+                    WM_KEYDOWN,
+                    WPARAM(VK_DOWN.0 as usize),
+                    LPARAM(0),
+                )?;
+                PostMessageW(
+                    Some(popup.hwnd),
+                    WM_KEYDOWN,
+                    WPARAM(VK_RETURN.0 as usize),
+                    LPARAM(0),
+                )?;
+            }
+            let chosen = popup.run();
+            assert_eq!(bounds.top, anchor.y);
+            assert_eq!(chosen, Some(1));
+            assert_eq!(unsafe { GetForegroundWindow() }, previous);
+            Ok(())
+        })();
+        unsafe {
+            let _ = DestroyWindow(owner);
+        }
+        result
+    }
+
+    #[test]
+    fn strip_mnemonic_should_drop_the_marker_and_keep_its_letter() {
+        assert_eq!(
+            strip_mnemonic("Mostrar &escritorio"),
+            ("Mostrar escritorio".to_owned(), Some('e'))
+        );
+        assert_eq!(
+            strip_mnemonic("Show &Desktop"),
+            ("Show Desktop".to_owned(), Some('d'))
+        );
+        assert_eq!(strip_mnemonic("A && B"), ("A & B".to_owned(), None));
+    }
+}
