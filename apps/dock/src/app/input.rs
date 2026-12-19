@@ -502,4 +502,59 @@ mod activation_tests {
             }
         }
         fn raw(&self) -> isize {
-            self.0.0
+            self.0.0 as isize
+        }
+    }
+    impl Drop for Window {
+        fn drop(&mut self) {
+            unsafe {
+                let _ = DestroyWindow(self.0);
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "Requires Windows window management; modifies test-owned windows only"]
+    fn a_minimized_foreground_window_must_restore_on_the_first_dock_click()
+    -> windows::core::Result<()> {
+        let target = Window::new()?;
+        unsafe {
+            let _ = ShowWindow(target.0, SW_SHOWMINNOACTIVE);
+        }
+        assert!(unsafe { IsIconic(target.0) }.as_bool());
+        // Minimized windows retain WS_VISIBLE. Checking visibility or a
+        // potentially stale tracker snapshot alone cannot settle this case.
+        assert!(unsafe { IsWindowVisible(target.0) }.as_bool());
+        assert!(
+            !group_is_foreground(&[target.raw()], target.raw()),
+            "a minimized foreground handle must not select Minimize again"
+        );
+        let peer = Window::new()?;
+        unsafe {
+            let _ = ShowWindow(peer.0, SW_SHOWNOACTIVATE);
+        }
+        assert!(!group_is_foreground(
+            &[target.raw(), peer.raw()],
+            target.raw()
+        ));
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "Requires Windows window management; modifies test-owned windows only"]
+    fn only_a_visible_restored_foreground_member_selects_minimize() -> windows::core::Result<()> {
+        let target = Window::new()?;
+        let other = Window::new()?;
+        unsafe {
+            let _ = ShowWindow(target.0, SW_SHOWNOACTIVATE);
+        }
+        assert!(group_is_foreground(&[target.raw()], target.raw()));
+        assert!(!group_is_foreground(&[target.raw()], other.raw()));
+        assert!(!group_is_foreground(&[], target.raw()));
+        unsafe {
+            let _ = ShowWindow(target.0, SW_HIDE);
+        }
+        assert!(!group_is_foreground(&[target.raw()], target.raw()));
+        Ok(())
+    }
+}

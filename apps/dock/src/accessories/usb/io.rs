@@ -26,21 +26,21 @@ struct Preparsed(PHIDP_PREPARSED_DATA);
 impl Drop for Preparsed {
     fn drop(&mut self) {
         unsafe {
-    fn drop(&mut self) {
-        unsafe {
             HidD_FreePreparsedData(self.0);
         }
     }
 }
-struct Hid {    /// How long one request may wait for its reply.
+struct Hid {
+    handle: Owned<HANDLE>,
+    input: usize,
+    output: usize,
+    until: Instant,
+    /// How long one request may wait for its reply.
     reply: Duration,
 }
 impl Hid {
     fn open(path: &str, profile: Profile) -> Result<Self> {
-        // Metadata-only handle first; do not send anything before actual US
-    handle: Owned<HANDLE>,
-    input: usize,
-    output: usizB
+        // Metadata-only handle first; do not send anything before actual USB
         // identity, vendor collection and report bounds have been verified.
         let path = HSTRING::from(path);
         unsafe {
@@ -53,6 +53,7 @@ impl Hid {
                 FILE_FLAG_OVERLAPPED,
                 None,
             )?);
+            let mut attributes = HIDD_ATTRIBUTES {
                 Size: size_of::<HIDD_ATTRIBUTES>() as u32,
                 ..Default::default()
             };

@@ -371,7 +371,6 @@ impl Sources {
                     .is_some_and(|profile| profile.model == Model::Compx);
                 entry.devices = readings
                     .into_iter()
-                    .map(|reading| Held {                    .into_iter()
                     .map(|reading| Held {
                         slot: reading.slot,
                         seen: now,
