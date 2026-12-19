@@ -628,3 +628,150 @@ impl App {
     pub(super) fn tick(&mut self) -> Result<Option<Outside>> {
         let now = Instant::now();
         let flying = self.flights.len();
+        let gfx = &self.gfx;
+        let snapshots = &mut self.snapshots;
+        let mut restore = None;
+        let foreground = tracker::foreground_window();
+        // The Alt+Tab switcher can briefly have no foreground HWND. Cancel
+        // before a deferred restore gets a chance to fight the keyboard.
+        let switching = unsafe {
+            GetAsyncKeyState(i32::from(VK_MENU.0)) < 0 && GetAsyncKeyState(i32::from(VK_TAB.0)) < 0
+        };
+        self.flights.retain_mut(|flight| {
+            if switching || !flight.is_current(foreground) {
+                return false;
+            }
+            let going = flight.step(gfx, now);
+            if flight.take_restore(!going) {
+                restore = Some(flight.hwnd);
+            }
+            if !going && let Some(snapshot) = flight.take_snapshot_for_restore() {
+                if snapshots.len() >= MAX_SNAPSHOTS {
+                    snapshots.remove(0);
+                }
+                snapshots.push((flight.hwnd, snapshot));
+            }
+            going
+        });
+        if self.flights.len() != flying {
+            // Confirm the windows really are minimized, or restored.
+            // SAFETY: Timer on our own window.
+            unsafe { SetTimer(Some(self.input), SYNC_TIMER, SYNC_DELAY_MS, None) };
+        }
+        let dt = now.duration_since(self.last_frame).as_secs_f32();
+        self.amount.step(dt);
+        self.slide.step(dt);
+        self.step_dock_mirrors(dt);
+        self.last_frame = now;
+        if self
+            .moving_since
+            .is_some_and(|since| since.elapsed() >= super::DOCK_MOVED_LIMIT)
+        {
+            self.set_moving(false);
+        }
+
+        self.bounces.retain(|_, bounce| {
+            let elapsed = now.duration_since(bounce.start).as_secs_f32();
+            let until = bounce.until.unwrap_or(LAUNCH_BOUNCE_LIMIT);
+            elapsed < until
+        });
+        self.render()?;
+        Ok(restore.map(|hwnd| Outside::Activate(vec![hwnd])))
+    }
+
+    /// Startup's last step, once the dock's first frame is on screen: the
+    /// menu bar, which talks to Explorer and can wait on it at sign-in.
+    pub(super) fn start_menu_bar(&mut self) -> Result<()> {
+        let started = Instant::now();
+        self.apply_menu_bar_setting();
+        // Otherwise the bar shows no app name until the user switches windows.
+        if let Err(error) = self.update_menu_bar_app() {
+            eprintln!("muelle: barra superior: {error:#}");
+        }
+        // Otherwise no bar is dimmed until the user switches windows.
+        if self.config.menu_bar_dim_inactive {
+            self.follow_focus();
+            if let Err(error) = self.update_fullscreen() {
+                eprintln!("muelle: atenuar la barra de otras pantallas: {error:#}");
+            }
+        }
+        timphop_shell::log::line(&format!(
+            "inicio: barra superior lista en {} ms, tras el primer fotograma del Dock",
+            started.elapsed().as_millis()
+        ));
+        Ok(())
+    }
+
+    /// Explorer can block on taking over the taskbar, especially after it
+    /// restarts. Coalesce notifications while the worker owns that request.
+    pub(super) fn request_taskbar(&mut self, rebuild: bool) -> Result<()> {
+        if self.taskbar_worker.is_some() {
+            self.taskbar_retry |= rebuild;
+            return Ok(());
+        }
+        let window = self.input.0 as isize;
+        self.taskbar_attempts = self.taskbar_attempts.saturating_add(1);
+        self.taskbar_worker = Some(thread::Builder::new().name("muelle-taskbar".into()).spawn(
+            move || {
+                // Only with the guard watching, which gives the taskbar back
+                // if the dock dies. At sign-in it may still be starting.
+                let hidden = crate::guard::wait_ready(GUARD_READY_WAIT) && taskbar::take_over();
+                // SAFETY: Only a message with scalar data is sent to our UI.
+                unsafe {
+                    let _ = PostMessageW(
+                        Some(HWND(window as *mut _)),
+                        TASKBAR_TAKEN,
+                        WPARAM(usize::from(rebuild)),
+                        LPARAM(isize::from(hidden)),
+                    );
+                }
+            },
+        )?);
+        Ok(())
+    }
+
+    pub(super) fn taskbar_taken(&mut self, rebuild: bool, hidden: bool) -> Result<()> {
+        // The worker has finished its Explorer call and posted this reply.
+        self.taskbar_worker = None;
+        if std::mem::take(&mut self.taskbar_retry) {
+            return self.request_taskbar(true);
+        }
+        if !hidden {
+            // Explorer is still starting or recreated its taskbar during our
+            // request. Retry briefly without blocking the UI or polling forever.
+            if self.taskbar_attempts < TASKBAR_MAX_ATTEMPTS {
+                unsafe {
+                    SetTimer(Some(self.input), TASKBAR_TIMER, TASKBAR_DELAY_MS, None);
+                }
+            } else {
+                timphop_shell::log::line(
+                    "barra de Windows pendiente tras 50 intentos; se reintentará al reiniciarse Explorer o reanudar Windows",
+                );
+            }
+            return Ok(());
+        }
+        self.taskbar_attempts = 0;
+        if rebuild {
+            self.appbar = None;
+            self.appbar = AppBar::register(self.input, APPBAR_CALLBACK);
+            self.menubar = None;
+            self.apply_menu_bar_setting();
+            return self.recover_dock_backdrops();
+        }
+        self.stage = None;
+        self.refresh()
+    }
+
+    pub(super) fn is_animating(&self) -> bool {
+        !self.amount.is_settled()
+            || !self.slide.is_settled()
+            || self
+                .stage
+                .as_ref()
+                .is_some_and(|stage| stage.reorder.is_some())
+            || !self.bounces.is_empty()
+            || !self.flights.is_empty()
+            || self.moving_since.is_some()
+            || self.dock_mirrors_animating()
+    }
+}
