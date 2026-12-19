@@ -538,3 +538,136 @@ impl App {
         let mut any_full = false;
         for mirror in &mut self.dock_mirrors {
             let full = tracker::foreground_is_fullscreen(mirror.screen);
+            any_full |= full;
+            if mirror.fullscreen != full {
+                mirror.fullscreen = full;
+                if full {
+                    mirror.hovering = false;
+                    mirror.amount.target = 0.0;
+                }
+                mirror.place_windows()?;
+            }
+        }
+        Ok(any_full)
+    }
+
+    fn mirror_mouse_move(&mut self, hwnd: HWND) -> Result<()> {
+        let Some(index) = self.dock_mirrors.iter().position(|m| m.input == hwnd) else {
+            return Ok(());
+        };
+        let mut point = POINT::default();
+        unsafe { GetCursorPos(&mut point)? };
+        let mirror = &mut self.dock_mirrors[index];
+        if mirror.fullscreen {
+            return Ok(());
+        }
+        let Some(stage) = &mirror.stage else {
+            return Ok(());
+        };
+        let (along, across) = stage.to_dock(point);
+        let rise = stage.icon * (stage.magnifier.max_scale - 1.0) * mirror.amount.value;
+        if mirror.hovering && across < -rise - LEAVE_HALO * stage.scale {
+            return self.mirror_mouse_leave(hwnd);
+        }
+        mirror.cursor = along;
+        let was_hovering = mirror.hovering;
+        mirror.hovering = true;
+        mirror.amount.target = 1.0;
+        let mut track = TRACKMOUSEEVENT {
+            cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
+            dwFlags: TME_LEAVE,
+            hwndTrack: mirror.input,
+            dwHoverTime: 0,
+        };
+        unsafe {
+            let _ = TrackMouseEvent(&mut track);
+        }
+        if !was_hovering {
+            mirror.place_windows()?;
+        }
+        mirror.render()?;
+        self.last_frame = Instant::now();
+        Ok(())
+    }
+
+    fn mirror_mouse_leave(&mut self, hwnd: HWND) -> Result<()> {
+        let Some(index) = self.dock_mirrors.iter().position(|m| m.input == hwnd) else {
+            return Ok(());
+        };
+        let mirror = &mut self.dock_mirrors[index];
+        if !mirror.hovering {
+            return Ok(());
+        }
+        mirror.hovering = false;
+        mirror.amount.target = 0.0;
+        mirror.place_windows()?;
+        mirror.render()?;
+        self.last_frame = Instant::now();
+        Ok(())
+    }
+
+    fn mirror_entry_at(&self, hwnd: HWND) -> Option<(Entry, POINT, RECT)> {
+        let mirror = self.dock_mirrors.iter().find(|m| m.input == hwnd)?;
+        let stage = mirror.stage.as_ref()?;
+        let mut point = POINT::default();
+        unsafe { GetCursorPos(&mut point).ok()? };
+        let (along, _) = stage.to_dock(point);
+        let state = magnify(&stage.layout, along, mirror.amount.value, &stage.magnifier);
+        let idx = state.icon_at(&stage.layout, along, stage.gap)?;
+        stage
+            .key
+            .entries
+            .get(idx)
+            .cloned()
+            .map(|entry| (entry, point, mirror.screen))
+    }
+
+    fn mirror_click(&mut self, hwnd: HWND) -> Result<Option<Outside>> {
+        let Some((entry, _, screen)) = self.mirror_entry_at(hwnd) else {
+            return Ok(None);
+        };
+        let (Some(id), role) = (entry.id.clone(), entry.role) else {
+            return Ok(None);
+        };
+        Ok(match role {
+            Role::App => self.click_app_on(id, Some(screen)),
+            Role::Start => Some(Outside::OpenStart),
+            Role::Launchpad => Some(Outside::OpenLaunchpad),
+            Role::Window => window_of(&id).and_then(|w| self.activating(vec![w])),
+            Role::Folder | Role::PinnedFolder | Role::Trash | Role::Shortcuts => {
+                Some(Outside::Open(id))
+            }
+            Role::Separator => None,
+            Role::Group => {
+                let member = entry
+                    .members
+                    .iter()
+                    .find(|id| {
+                        self.config.dock_apps == timphop_config::DockApps::Display
+                            && !self.windows_of_on(id, Some(screen)).is_empty()
+                    })
+                    .or_else(|| entry.members.first())
+                    .cloned();
+                member.and_then(|id| self.click_app_on(id, Some(screen)))
+            }
+        })
+    }
+
+    fn mirror_middle_click(&mut self, hwnd: HWND) -> Result<Option<Outside>> {
+        let Some((entry, _, _)) = self.mirror_entry_at(hwnd) else {
+            return Ok(None);
+        };
+        let (Some(id), Role::App) = (entry.id.clone(), entry.role) else {
+            return Ok(None);
+        };
+        Ok(Some(Outside::Open(id)))
+    }
+
+    fn mirror_right_click(&mut self, hwnd: HWND) -> Result<Option<Outside>> {
+        let Some((_, point, _)) = self.mirror_entry_at(hwnd) else {
+            return Ok(None);
+        };
+        let _ = point;
+        Ok(None)
+    }
+}
