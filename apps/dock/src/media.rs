@@ -1592,4 +1592,238 @@ mod native_probe {
             timeline.position_at(anchor + Duration::from_secs(100)),
             Duration::ZERO
         );
-        assert!(!timeline.a
+        assert!(!timeline.advancing(anchor + Duration::from_secs(100)));
+        Ok(())
+    }
+
+    #[test]
+    fn paused_live_and_invalid_timelines_do_not_invent_progress() -> anyhow::Result<()> {
+        let paused = Timeline::new(0, 900_000_000, 150_000_000, Duration::from_secs(300), 0.0)
+            .context("finite paused timeline")?;
+        assert_eq!(
+            paused.position_at(paused.recorded + Duration::from_secs(60)),
+            Duration::from_secs(15)
+        );
+        assert!(!paused.advancing(paused.recorded));
+        for (start, end) in [(0, 0), (100, 20), (i64::MIN, i64::MAX)] {
+            assert!(Timeline::new(start, end, 0, Duration::ZERO, 1.0).is_none());
+        }
+        let normalized = Timeline::new(0, 900_000_000, -1, Duration::ZERO, f64::NAN)
+            .context("normalized timeline")?;
+        assert_eq!(normalized.position_at(normalized.recorded), Duration::ZERO);
+        Ok(())
+    }
+
+    #[test]
+    fn timeline_utc_age_ignores_missing_or_future_timestamps() {
+        const UNIX_OFFSET: i64 = 116_444_736_000_000_000;
+        let now = UNIX_EPOCH + Duration::from_secs(100);
+        assert_eq!(
+            timeline_age(UNIX_OFFSET + 970_000_000, now),
+            Duration::from_secs(3)
+        );
+        assert_eq!(
+            timeline_age(UNIX_OFFSET + 1_010_000_000, now),
+            Duration::ZERO
+        );
+        assert_eq!(timeline_age(0, now), Duration::ZERO);
+    }
+
+    #[test]
+    fn progress_visibility_wakes_the_worker_only_when_it_changes() {
+        let (wake, inbox) = mpsc::sync_channel(1);
+        let (commands, _requests) = mpsc::sync_channel(4);
+        let (local_commands, _local_rx) = mpsc::sync_channel(8);
+        let watch = Watch {
+            window: Arc::new(AtomicIsize::new(0)),
+            state: Arc::new(Mutex::new(None)),
+            library: Arc::new(Mutex::new(LibrarySnapshot::default())),
+            events: Events {
+                wake,
+                dirty: Arc::new(AtomicU8::new(0)),
+                order: Arc::new(AtomicU64::new(0)),
+            },
+            commands,
+            local_commands,
+            seek: Arc::new(Mutex::new(SeekMailbox::default())),
+            progress: Arc::new(AtomicBool::new(false)),
+            selection: Arc::new(Mutex::new(None)),
+        };
+        watch.show_progress(false);
+        assert!(inbox.try_recv().is_err());
+        watch.show_progress(true);
+        assert!(inbox.try_recv().is_ok());
+        watch.show_progress(true);
+        assert!(inbox.try_recv().is_err());
+        watch.show_progress(false);
+        assert!(inbox.try_recv().is_ok());
+    }
+
+    #[test]
+    fn a_position_update_does_not_invalidate_track_content_but_transport_changes_do() {
+        let old = Track::test_fixture();
+        let mut new = old.clone();
+        new.timeline = Timeline::new(0, 2_400_000_000, 840_000_000, Duration::ZERO, 1.0).map(
+            |mut timeline| {
+                timeline.seek = old.timeline.and_then(|timeline| timeline.seek);
+                timeline
+            },
+        );
+        assert!(old.same_content(&new));
+        new.playing = false;
+        assert!(!old.same_content(&new));
+    }
+
+    #[test]
+    fn shuffle_and_repeat_cycle_round_trip_and_invalidate_content() -> anyhow::Result<()> {
+        assert_eq!(RepeatMode::Off.next(), RepeatMode::All);
+        assert_eq!(RepeatMode::All.next(), RepeatMode::One);
+        assert_eq!(RepeatMode::One.next(), RepeatMode::Off);
+        for mode in [RepeatMode::Off, RepeatMode::All, RepeatMode::One] {
+            assert_eq!(RepeatMode::from_windows(mode.to_windows()), mode);
+        }
+
+        let base = Track::test_fixture();
+        let mut changed = base.clone();
+        changed.shuffle = true;
+        assert!(!base.same_content(&changed));
+
+        let mut changed = base.clone();
+        changed.shuffle_enabled = false;
+        assert!(!base.same_content(&changed));
+
+        let mut changed = base.clone();
+        changed.repeat = RepeatMode::One;
+        assert!(!base.same_content(&changed));
+
+        let mut changed = base.clone();
+        changed.repeat_enabled = false;
+        assert!(!base.same_content(&changed));
+
+        let mut watch = Watch::test_snapshot(base.clone());
+        let (commands, requests) = mpsc::sync_channel(4);
+        watch.commands = commands;
+        let serial = watch.seek(&base, 0.5).context("queued seek")?;
+        watch.send(&base, Control::Shuffle);
+        watch.send(&base, Control::Repeat);
+        assert_eq!(
+            requests.try_recv().ok(),
+            Some((base.generation, Control::Shuffle))
+        );
+        assert_eq!(
+            requests.try_recv().ok(),
+            Some((base.generation, Control::Repeat))
+        );
+        assert!(
+            watch
+                .seek
+                .lock()
+                .map_err(|_| anyhow::anyhow!("mailbox poisoned"))?
+                .pending
+                .is_some_and(|request| request.serial == serial),
+            "toggling shuffle or repeat must not discard a queued seek"
+        );
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "Read-only artwork probe of the current Windows media session"]
+    fn native_artwork_stream_stays_on_its_apartment_and_fallback_decodes()
+    -> windows::core::Result<()> {
+        unsafe {
+            RoInitialize(RO_INIT_MULTITHREADED)?;
+        }
+        let result = (|| {
+            use windows::{
+                Storage::Streams::{
+                    DataWriter, InMemoryRandomAccessStream, RandomAccessStreamReference,
+                },
+                core::Interface,
+            };
+            let check_stream = || -> Option<()> {
+                let stream = InMemoryRandomAccessStream::new().ok()?;
+                let writer =
+                    DataWriter::CreateDataWriter(&stream.GetOutputStreamAt(0).ok()?).ok()?;
+                writer
+                    .WriteBytes(include_bytes!("../../../assets/media-fallback.png"))
+                    .ok()?;
+                complete(writer.StoreAsync().ok()?)?;
+                let reference = RandomAccessStreamReference::CreateFromStream(&stream).ok()?;
+                let image = read_artwork(reference.cast().ok()?)?;
+                assert!(image.width > 0 && image.width <= 128 && image.width == image.height);
+                Some(())
+            };
+            assert!(
+                check_stream().is_some(),
+                "Known local thumbnail stream did not decode"
+            );
+            let fallback = artwork(&Track::default())
+                .is_some_and(|image| image.width > 0 && image.width <= 128);
+            let Some(manager) = Manager::RequestAsync().ok().and_then(complete) else {
+                return fallback;
+            };
+            if let Ok(session) = manager.GetCurrentSession() {
+                let (wake, _inbox) = mpsc::sync_channel(1);
+                let events = Events {
+                    wake,
+                    dirty: Arc::new(AtomicU8::new(0)),
+                    order: Arc::new(AtomicU64::new(0)),
+                };
+                let mut current = Current::new(session, 1, &events);
+                current.update_track();
+                current.watch_timeline(true, &events);
+                assert!(current.timeline_event.is_some());
+                if let Some(track) = current.snapshot(1, true) {
+                    if let Some(timeline) = track.timeline {
+                        eprintln!(
+                            "Native timeline: {} / {} seconds",
+                            timeline.position_at(Instant::now()).as_secs(),
+                            timeline.duration.as_secs()
+                        );
+                    } else {
+                        eprintln!("Current session does not publish a finite timeline");
+                    }
+                }
+                current.watch_timeline(false, &events);
+                assert!(current.timeline_event.is_none());
+                if let Some(image) = &current.artwork {
+                    assert!(image.width <= 128 && image.height <= 128);
+                    eprintln!("Windows media artwork: {}x{}", image.width, image.height);
+                } else {
+                    eprintln!(
+                        "Current session provides no readable artwork; bundled fallback is available"
+                    );
+                }
+            } else {
+                eprintln!("No active media session; bundled fallback is available");
+            }
+            fallback
+        })();
+        unsafe {
+            RoUninitialize();
+        }
+        assert!(result);
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "Requires the Windows media session service"]
+    fn windows_media_manager_responds_in_mta() -> windows::core::Result<()> {
+        // SAFETY: Initialize this test thread's apartment and release it
+        // after the manager has been dropped.
+        unsafe {
+            RoInitialize(RO_INIT_MULTITHREADED)?;
+        }
+        let manager = Manager::RequestAsync().ok().and_then(complete);
+        let connected = manager
+            .as_ref()
+            .is_some_and(|manager| manager.GetSessions().is_ok());
+        drop(manager);
+        // SAFETY: Balances this thread's successful initialization.
+        unsafe {
+            RoUninitialize();
+        }
+        assert!(connected);
+        Ok(())
+    }
+}
