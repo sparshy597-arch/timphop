@@ -481,3 +481,339 @@ impl MultiWindowView {
             let close_bounds = timphop_core::preview::close_button_bounds(
                 timphop_core::layout::Rect {
                     x: 0.0,
+                    y: 0.0,
+                    width: size.X,
+                    height: size.Y,
+                },
+                self.scale,
+            );
+            let label = gfx.text_brush_fitted(
+                &title,
+                self.scale,
+                13.0,
+                false,
+                ink,
+                (close_bounds.hit.x - (CAPTION_INSET + CLOSE_BUTTON_GAP) * self.scale).max(1.0),
+            )?;
+            let caption = c.CreateSpriteVisual()?;
+            caption.SetBrush(&label.brush)?;
+            caption.SetSize(Vector2 {
+                X: label.width,
+                Y: label.height,
+            })?;
+            caption.SetOffset(Vector3 {
+                X: CAPTION_INSET * self.scale,
+                Y: ((CAPTION_HEIGHT * self.scale - label.height) / 2.0).round(),
+                Z: 0.0,
+            })?;
+            card.Children()?.InsertAtTop(&caption)?;
+
+            let (close_btn, close_normal_brush, close_hover_brush) = {
+                let card_rect = timphop_core::layout::Rect {
+                    x: 0.0,
+                    y: 0.0,
+                    width: size.X,
+                    height: size.Y,
+                };
+                let btn_bounds = timphop_core::preview::close_button_bounds(card_rect, self.scale);
+                let btn_side = btn_bounds.visual.width as u32;
+                let normal_brush = gfx.close_button_brush(btn_side, false, self.theme.light)?;
+                let hover_brush = gfx.close_button_brush(btn_side, true, self.theme.light)?;
+
+                let btn_visual = c.CreateSpriteVisual()?;
+                btn_visual.SetBrush(&normal_brush)?;
+                btn_visual.SetSize(Vector2 {
+                    X: btn_bounds.visual.width,
+                    Y: btn_bounds.visual.height,
+                })?;
+                btn_visual.SetOffset(Vector3 {
+                    X: btn_bounds.visual.x,
+                    Y: btn_bounds.visual.y,
+                    Z: 0.0,
+                })?;
+                btn_visual.SetOpacity(0.0)?;
+                card.Children()?.InsertAtTop(&btn_visual)?;
+
+                (btn_visual, normal_brush, hover_brush)
+            };
+
+            layers.InsertAtTop(&card)?;
+            self.cards.push(Card {
+                root: card,
+                highlight,
+                close_btn,
+                close_normal_brush,
+                close_hover_brush,
+            });
+        }
+        if let Some(target) = &self.target {
+            target.SetRoot(&root)?;
+        }
+        self.opened = Instant::now();
+        self.drawn = None;
+        Ok(())
+    }
+
+    fn update(&mut self) -> Result<()> {
+        self.update_at(self.local_cursor()?)
+    }
+
+    fn update_at(&mut self, cursor: POINT) -> Result<()> {
+        let elapsed = self.opened.elapsed().as_secs_f32();
+        let progress = if self.animated {
+            (elapsed / OPEN_SECONDS).min(1.0)
+        } else {
+            1.0
+        };
+        let eased = 1.0 - (1.0 - progress).powi(3);
+        let hovered = self.layout.hit(cursor);
+        let close_hovered = self.layout.hit_close(cursor, self.scale);
+        if progress >= 1.0 && self.drawn == Some(hovered) && self.close_hovered == close_hovered {
+            return Ok(());
+        }
+        self.close_hovered = close_hovered;
+        let center = (self.anchor.left + (self.anchor.right - self.anchor.left) / 2
+            - self.layout.bounds.left) as f32;
+        let travel = (1.0 - eased) * 36.0 * self.scale;
+        for (index, (card, rect)) in self.cards.iter().zip(&self.layout.cards).enumerate() {
+            let width = (rect.right - rect.left) as f32;
+            // Above a bottom dock the cards fan out of the icon and rise; beside
+            // a side dock they slide out of it.
+            let (x, y) = match self.layout.edge {
+                DockEdge::Bottom => {
+                    let start_x = center - width / 2.0;
+                    (
+                        start_x + (rect.left as f32 - start_x) * eased,
+                        rect.top as f32 + travel,
+                    )
+                }
+                DockEdge::Left => (rect.left as f32 - travel, rect.top as f32),
+                DockEdge::Right => (rect.left as f32 + travel, rect.top as f32),
+            };
+            card.root.SetOffset(Vector3 { X: x, Y: y, Z: 0.0 })?;
+            card.root.SetOpacity(eased)?;
+            card.highlight
+                .SetOpacity(if hovered == Some(index) { 1.0 } else { 0.0 })?;
+            card.close_btn.SetBrush(if close_hovered == Some(index) {
+                &card.close_hover_brush
+            } else {
+                &card.close_normal_brush
+            })?;
+            card.close_btn
+                .SetOpacity(if hovered == Some(index) { 1.0 } else { 0.0 })?;
+            if let Some(&hwnd) = self.windows.get(self.page + index) {
+                self.thumbnails.place_preview(
+                    hwnd,
+                    RECT {
+                        left: (x + PREVIEW_INSET * self.scale).round() as i32,
+                        top: (y + thumbnail_top_inset(self.scale)).round() as i32,
+                        right: (x + width - PREVIEW_INSET * self.scale).round() as i32,
+                        bottom: (y + (CARD_HEIGHT - PREVIEW_INSET) * self.scale).round() as i32,
+                    },
+                    (255.0 * eased) as u8,
+                );
+            }
+        }
+        self.drawn = (progress >= 1.0).then_some(hovered);
+        // Run quickly only during the opening view animation. Nothing is polled
+        // when the popup is closed, and thumbnail pixels are maintained by DWM.
+        unsafe {
+            SetTimer(
+                Some(self.hwnd),
+                TIMER,
+                if progress < 1.0 { 16 } else { 60 },
+                None,
+            );
+        }
+        Ok(())
+    }
+
+    /// Returns false after Escape, an outside click, or leaving the view/icon bridge.
+    pub fn tick(&mut self, remembered: &std::collections::HashMap<isize, RECT>) -> Result<bool> {
+        let foreground = tracker::foreground_window();
+        let mut point = POINT::default();
+        // SAFETY: Read-only pointer/key state queries; no global input hook.
+        let (escape, mouse_down) = unsafe {
+            if let Err(error) = GetCursorPos(&mut point) {
+                self.clear_peek();
+                return Err(error.into());
+            }
+            (
+                GetAsyncKeyState(i32::from(VK_ESCAPE.0)) < 0,
+                app::primary_button_down(),
+            )
+        };
+        let now = Instant::now();
+        match self.tick_at(point, foreground, escape, mouse_down, now) {
+            Ok(true) => {}
+            result => {
+                self.clear_peek();
+                return result;
+            }
+        }
+        self.sync_peek_at(point, now, remembered);
+        Ok(true)
+    }
+
+    fn clear_peek(&mut self) {
+        self.peek = None;
+        self.peek_dwell = peek::Dwell::default();
+    }
+
+    fn sync_peek_at(
+        &mut self,
+        point: POINT,
+        now: Instant,
+        remembered: &std::collections::HashMap<isize, RECT>,
+    ) {
+        let local = POINT {
+            x: point.x - self.layout.bounds.left,
+            y: point.y - self.layout.bounds.top,
+        };
+        let settled = !self.animated || self.opened.elapsed().as_secs_f32() >= OPEN_SECONDS;
+        let target =
+            (settled && !self.mouse_was_down && self.layout.hit_close(local, self.scale).is_none())
+                .then(|| self.layout.hit(local))
+                .flatten()
+                .and_then(|index| self.windows.get(self.page + index).copied());
+        if self.peek_dwell.target(target, now) {
+            self.peek = None;
+        }
+        if let Some(source) = self.peek_dwell.due(now) {
+            // This optional visual must not close the picker on unsupported or
+            // protected windows. A failed source is retried only after re-entry.
+            self.peek =
+                peek::Preview::show(source, self.hwnd, remembered.get(&source).copied()).ok();
+        }
+    }
+
+    fn tick_at(
+        &mut self,
+        point: POINT,
+        foreground: isize,
+        escape: bool,
+        mouse_down: bool,
+        now: Instant,
+    ) -> Result<bool> {
+        if foreground != self.foreground {
+            self.clear_peek();
+            return Ok(false);
+        }
+        let inside = self.layout.keeps_open(self.anchor, point);
+        if escape || (mouse_down && !self.mouse_was_down && !inside) {
+            self.clear_peek();
+            return Ok(false);
+        }
+        self.mouse_was_down = mouse_down;
+        if inside {
+            self.left_at = None;
+        } else if now.saturating_duration_since(*self.left_at.get_or_insert(now)) >= LEAVE_DELAY {
+            self.clear_peek();
+            return Ok(false);
+        }
+        self.update_at(POINT {
+            x: point.x - self.layout.bounds.left,
+            y: point.y - self.layout.bounds.top,
+        })?;
+        Ok(true)
+    }
+
+    pub fn press(&mut self) -> Result<()> {
+        self.press_at(self.local_cursor()?);
+        Ok(())
+    }
+
+    fn press_at(&mut self, point: POINT) {
+        self.clear_peek();
+        // Do not select a card while it is still moving past another card.
+        if !self.animated || self.opened.elapsed().as_secs_f32() >= OPEN_SECONDS {
+            if let Some(index) = self.layout.hit_close(point, self.scale) {
+                self.close_pressed = Some(index);
+                self.pressed = None;
+                return;
+            }
+            self.close_pressed = None;
+            self.pressed = self.layout.hit(point);
+        } else {
+            self.close_pressed = None;
+            self.pressed = None;
+        }
+    }
+
+    pub fn release(&mut self) -> Result<Option<MultiWindowAction>> {
+        Ok(self.release_at(self.local_cursor()?))
+    }
+
+    fn release_at(&mut self, point: POINT) -> Option<MultiWindowAction> {
+        if let Some(pressed_close) = self.close_pressed.take()
+            && self.layout.hit_close(point, self.scale) == Some(pressed_close)
+        {
+            return self
+                .windows
+                .get(self.page + pressed_close)
+                .copied()
+                .map(MultiWindowAction::Close);
+        }
+        let hit = self.layout.hit(point);
+        self.pressed
+            .take()
+            .filter(|pressed| Some(*pressed) == hit)
+            .and_then(|index| self.windows.get(self.page + index).copied())
+            .map(MultiWindowAction::Activate)
+    }
+
+    pub fn middle_click(&mut self) -> Result<Option<isize>> {
+        self.clear_peek();
+        let point = self.local_cursor()?;
+        let hit = self.layout.hit(point);
+        Ok(hit.and_then(|index| self.windows.get(self.page + index).copied()))
+    }
+
+    pub fn sync_windows(&mut self, gfx: &Gfx, windows: Vec<isize>) -> Result<bool> {
+        self.clear_peek();
+        self.windows = windows;
+        if self.windows.is_empty() {
+            return Ok(false);
+        }
+        if self.page >= self.windows.len() {
+            self.page = self.page.saturating_sub(self.layout.per_page);
+        }
+        self.layout = MultiWindowLayout::new(
+            self.layout.screen,
+            self.anchor,
+            self.layout.edge,
+            self.scale,
+            self.windows.len(),
+        );
+        let bounds = self.layout.bounds;
+        unsafe {
+            SetWindowPos(
+                self.hwnd,
+                Some(HWND_TOPMOST),
+                bounds.left,
+                bounds.top,
+                bounds.right - bounds.left,
+                bounds.bottom - bounds.top,
+                SWP_NOACTIVATE | SWP_SHOWWINDOW,
+            )?;
+        }
+        self.rebuild(gfx)?;
+        self.update()?;
+        Ok(true)
+    }
+
+    pub fn remove_window(&mut self, gfx: &Gfx, hwnd: isize) -> Result<bool> {
+        let mut windows = self.windows.clone();
+        windows.retain(|&h| h != hwnd);
+        self.sync_windows(gfx, windows)
+    }
+
+    pub fn scroll(&mut self, gfx: &Gfx, previous: bool) -> Result<()> {
+        let page = if previous {
+            self.page.saturating_sub(self.layout.per_page)
+        } else {
+            (self.page + self.layout.per_page).min(
+                self.windows.len().saturating_sub(1) / self.layout.per_page * self.layout.per_page,
+            )
+        };
+        if page != self.page {
