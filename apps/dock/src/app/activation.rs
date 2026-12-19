@@ -982,3 +982,299 @@ impl App {
         // Refresh their order so the next dock activation selects the actual
         // most recently used window rather than a stale group leader.
         let attention_changed = self.read_windows();
+        #[cfg(feature = "recover-browser-z-order")]
+        tracker::recover_browser_z_order(&self.windows, foreground);
+        self.follow_focus();
+        self.update_fullscreen()?;
+        if attention_changed {
+            self.sync_badge_visuals()?;
+            self.render()?;
+        }
+        Ok(())
+    }
+
+    /// The hidden taskbar got the focus (see `taskbar::is_hidden`): it goes
+    /// to the window in front instead, or to the desktop when none is left,
+    /// so that no tooltip of the invisible taskbar shows (issue #48).
+    pub(super) fn leave_hidden_taskbar(&mut self) -> Result<()> {
+        // WinEvent delivery is asynchronous; a newer app activation wins.
+        if !timphop_shell::taskbar::is_hidden(HWND(tracker::foreground_window() as *mut _))
+            || launcher::opening_hidden_icons()
+        {
+            return Ok(());
+        }
+        timphop_shell::taskbar::dismiss_hidden_tooltips();
+        self.on_foreground_changed()?;
+        let windows: Vec<isize> = self.windows.iter().map(|window| window.hwnd).collect();
+        launcher::focus_front_or_desktop(&windows);
+        Ok(())
+    }
+
+    pub(super) fn read_windows(&mut self) -> bool {
+        self.windows = self
+            .tracker
+            .list_with_workspaces(self.config.show_other_workspaces);
+        let changed = timphop_shell::browser_profiles::take_changed();
+        for id in &changed {
+            self.icons.invalidate(id);
+            let _ = self.icons.get(id, "");
+        }
+        self.preview_order.update(&self.windows);
+        let pruned = self
+            .attention
+            .retain(|hwnd| self.windows.iter().any(|window| window.hwnd == hwnd));
+        self.attention.acknowledge(active_attention_window(
+            &self.windows,
+            tracker::foreground_window(),
+        )) || pruned
+    }
+
+    /// Notes where `hwnd` is on screen. A maximized window forgets it: its
+    /// rectangle then comes from the work area, and a stale one from before
+    /// could be taken after it is un-maximized.
+    pub(super) fn remember_rect(&mut self, hwnd: isize) {
+        match tracker::screen_rect(hwnd) {
+            Some((rect, false)) => {
+                self.last_rects.insert(hwnd, rect);
+            }
+            Some((_, true)) => {
+                self.last_rects.remove(&hwnd);
+            }
+            None => {}
+        }
+    }
+}
+
+#[cfg(test)]
+mod switcher_tests {
+    use super::selection_after_closing;
+
+    #[test]
+    fn selection_after_closing_should_keep_its_place_in_the_list() {
+        // Nothing closed.
+        assert_eq!(selection_after_closing(1, &[true, true, true]), Some(1));
+        // A window before the selection closes: the selection moves up one.
+        assert_eq!(selection_after_closing(2, &[true, false, true]), Some(1));
+        // A window after it closes: nothing moves.
+        assert_eq!(selection_after_closing(0, &[true, true, false]), Some(0));
+        // The selected window closes: the next one takes its place.
+        assert_eq!(selection_after_closing(1, &[true, false, true]), Some(1));
+        // The selected window was the last: the new last one.
+        assert_eq!(selection_after_closing(2, &[true, true, false]), Some(1));
+        // Everything closed.
+        assert_eq!(selection_after_closing(0, &[false, false]), None);
+    }
+}
+
+#[cfg(test)]
+mod external_launch_tests {
+    use std::{collections::HashMap, time::Instant};
+
+    use timphop_core::roster::Roster;
+    use timphop_shell::tracker::TrackedWindow;
+
+    use super::{MAX_PENDING_CREATED, newly_launched_apps, record_created_window};
+    use crate::app::Bounce;
+
+    fn win(hwnd: isize, app_id: &str) -> TrackedWindow {
+        TrackedWindow {
+            hwnd,
+            app_id: app_id.into(),
+            minimized: false,
+        }
+    }
+
+    #[test]
+    fn external_launches_bounce_only_newly_opened_apps_once() {
+        let mut roster = Roster::new(
+            vec!["c:\\apps\\brave.exe".into(), "c:\\apps\\code.exe".into()],
+            Vec::new(),
+        );
+        // Code is already running; Brave is pinned but closed; Notepad is unpinned and closed.
+        roster.sync(["c:\\apps\\code.exe"]);
+
+        let mut bounces = HashMap::new();
+        bounces.insert(
+            "c:\\apps\\dock-clicked.exe".into(),
+            Bounce {
+                start: Instant::now(),
+                until: None,
+            },
+        );
+
+        let windows = vec![
+            // Already running: opening a second window must not bounce.
+            win(10, "c:\\apps\\code.exe"),
+            win(11, "c:\\apps\\code.exe"),
+            // Pinned app launched from Start/Desktop with two burst windows: bounce once.
+            win(20, "c:\\apps\\brave.exe"),
+            win(21, "c:\\apps\\brave.exe"),
+            // Unpinned app launched from File Explorer: bounce once.
+            win(30, "c:\\windows\\notepad.exe"),
+            // Clicked in the dock: already bouncing, keep its dock-launch bounce.
+            win(40, "c:\\apps\\dock-clicked.exe"),
+            // Uncloaked from another virtual desktop (not in created_hwnds): never bounce.
+            win(50, "c:\\apps\\spotify.exe"),
+        ];
+
+        let launched = newly_launched_apps(&[11, 20, 21, 30, 40], &windows, &roster, &bounces);
+        assert_eq!(
+            launched,
+            vec![
+                "c:\\apps\\brave.exe".to_owned(),
+                "c:\\windows\\notepad.exe".to_owned(),
+            ]
+        );
+    }
+
+    #[test]
+    fn browser_profile_refinement_for_running_or_bouncing_browser_does_not_retrigger() {
+        let hex = |text: &str| {
+            let mut out = String::with_capacity(text.len() * 2);
+            for byte in text.as_bytes() {
+                use std::fmt::Write;
+                let _ = write!(&mut out, "{byte:02x}");
+            }
+            out
+        };
+        let profile_id = |exe: &str, dir: &str| {
+            format!(
+                "muelle:browser-profile:{}/{}/{}/",
+                hex(exe),
+                hex("Chrome"),
+                hex(dir)
+            )
+        };
+        let chrome = "c:\\program files\\google\\chrome\\application\\chrome.exe";
+        let default_profile = profile_id(chrome, "Default");
+        let work_profile = profile_id(chrome, "Profile 1");
+        assert!(
+            timphop_shell::browser_profiles::Profile::parse(&default_profile)
+                .is_some_and(|profile| profile.is_default())
+        );
+        assert!(
+            timphop_shell::browser_profiles::Profile::parse(&work_profile)
+                .is_some_and(|profile| !profile.is_default())
+        );
+
+        let mut roster = Roster::new(vec![chrome.into()], Vec::new());
+        roster.sync([chrome]);
+
+        let windows = vec![win(1, &default_profile), win(2, &work_profile)];
+        let launched = newly_launched_apps(&[1, 2], &windows, &roster, &HashMap::new());
+        assert_eq!(launched, vec![work_profile]);
+
+        // Also skip when the generic browser pin is already bouncing from a dock click.
+        let closed_roster = Roster::new(vec![chrome.into()], Vec::new());
+        let mut bounces = HashMap::new();
+        bounces.insert(
+            chrome.into(),
+            Bounce {
+                start: Instant::now(),
+                until: None,
+            },
+        );
+        let launched =
+            newly_launched_apps(&[1], &[win(1, &default_profile)], &closed_roster, &bounces);
+        assert!(launched.is_empty());
+    }
+
+    #[test]
+    fn pending_created_windows_ignore_zero_deduplicate_and_stay_bounded() {
+        let mut pending = Vec::new();
+        record_created_window(&mut pending, 0);
+        assert!(pending.is_empty());
+
+        record_created_window(&mut pending, 42);
+        record_created_window(&mut pending, 42);
+        assert_eq!(pending, vec![42]);
+
+        for hwnd in 1..=(MAX_PENDING_CREATED as isize + 10) {
+            record_created_window(&mut pending, hwnd);
+        }
+        assert_eq!(pending.len(), MAX_PENDING_CREATED);
+    }
+}
+
+#[cfg(test)]
+mod multi_monitor_genie_tests {
+    use timphop_core::frame::DockEdge;
+    use windows::Win32::Foundation::RECT;
+
+    use super::{edge_fallback_slot, rect_intersects, resolve_flight_screen};
+
+    #[test]
+    fn resolve_flight_screen_prefers_window_monitor_over_dock_monitor() {
+        let display_a = RECT {
+            left: 0,
+            top: 0,
+            right: 2560,
+            bottom: 1600,
+        };
+        let display_b = RECT {
+            left: -3072,
+            top: 0,
+            right: 0,
+            bottom: 1728,
+        };
+        let window_on_b = RECT {
+            left: -2600,
+            top: 120,
+            right: -800,
+            bottom: 1300,
+        };
+
+        assert_eq!(
+            resolve_flight_screen(Some(display_b), None, window_on_b, display_a),
+            display_b
+        );
+        assert_eq!(
+            resolve_flight_screen(None, Some(display_b), window_on_b, display_a),
+            display_b
+        );
+        // Stale window monitor that does not intersect the frame falls back to rect monitor.
+        assert_eq!(
+            resolve_flight_screen(Some(display_a), Some(display_b), window_on_b, display_a),
+            display_b
+        );
+        // Disconnected/unknown monitor falls back to primary.
+        assert_eq!(
+            resolve_flight_screen(None, None, window_on_b, display_a),
+            display_a
+        );
+    }
+
+    #[test]
+    fn edge_fallback_slot_sits_flush_against_every_dock_edge_and_stays_in_bounds() {
+        let screens = [
+            RECT {
+                left: 0,
+                top: 0,
+                right: 2560,
+                bottom: 1600,
+            },
+            RECT {
+                left: -3072,
+                top: -200,
+                right: 0,
+                bottom: 1528,
+            },
+        ];
+        for screen in screens {
+            for edge in [DockEdge::Bottom, DockEdge::Left, DockEdge::Right] {
+                for aspect in [16.0 / 9.0, 1.0, 0.5, 0.0, f32::NAN] {
+                    let slot = edge_fallback_slot(screen, edge, 72.0, aspect);
+                    assert!(slot.right > slot.left && slot.bottom > slot.top);
+                    assert!(rect_intersects(slot, screen));
+                    assert!(slot.left >= screen.left && slot.right <= screen.right);
+                    assert!(slot.top >= screen.top && slot.bottom <= screen.bottom);
+                    match edge {
+                        DockEdge::Bottom => assert_eq!(slot.bottom, screen.bottom),
+                        DockEdge::Left => assert_eq!(slot.left, screen.left),
+                        DockEdge::Right => assert_eq!(slot.right, screen.right),
+                    }
+                }
+            }
+        }
+    }
+}
