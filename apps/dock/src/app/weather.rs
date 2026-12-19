@@ -250,3 +250,461 @@ impl App {
         if let Some(view) = &mut self.weather.card
             && view.key.same_surface(key)
             && let Err(error) = view.reposition(key)
+        {
+            self.suspend_weather_view();
+            self.weather.view_retry = Some(now + Duration::from_secs(60));
+            crate::recovery::graphics_error(&error);
+            timphop_shell::log::line(&format!("posición del clima: {error:#}"));
+            self.arm_weather(self.weather.view_retry);
+            return;
+        }
+        let redraw = self
+            .weather
+            .card
+            .as_ref()
+            .is_none_or(|view| view.key != key);
+        if redraw && self.weather.view_retry.is_none_or(|after| now >= after) {
+            let text = weather::text::text(key.language);
+            let saved = self.config.weather_location_mode == WeatherLocationMode::Auto
+                && self.config.weather_location.is_some_and(|loc| {
+                    SystemTime::now()
+                        .duration_since(UNIX_EPOCH)
+                        .is_ok_and(|now| now.as_secs().saturating_sub(loc.updated_at) > 6 * 3600)
+                });
+            let (degrees, title, glyph) = match cached.as_ref() {
+                Some(c) => (
+                    weather::degrees(c.forecast.current.temperature_c, key.temperature_unit),
+                    text.condition(c.forecast.current.condition),
+                    glyph(c.forecast.current.condition, c.forecast.current.is_day),
+                ),
+                None => (
+                    ("—").into(),
+                    if self.config.weather_coordinates().is_none() {
+                        text.location_needed
+                    } else if self.weather.failed
+                        || (self.weather.network_known && !self.weather.online)
+                    {
+                        text.unavailable
+                    } else {
+                        text.loading
+                    },
+                    WeatherGlyph::Unknown,
+                ),
+            };
+            let subtitle = if let Some(city) = self.config.display_weather_city() {
+                city.label.as_str()
+            } else if self.config.weather_coordinates().is_none() {
+                text.settings
+            } else if cached.as_ref().is_some_and(|c| c.stale) {
+                text.stale
+            } else if saved {
+                text.saved_location
+            } else {
+                text.current_location
+            };
+            let model = Model {
+                degrees,
+                title: title.to_owned(),
+                subtitle: subtitle.to_owned(),
+                glyph,
+            };
+            let result = if let Some(view) = &mut self.weather.card {
+                view.update(&self.gfx, key, &model)
+            } else {
+                Card::new(&self.gfx, key, &model).map(|view| self.weather.card = Some(view))
+            };
+            if let Err(error) = result {
+                self.suspend_weather_view();
+                self.weather.view_retry = Some(now + Duration::from_secs(60));
+                crate::recovery::graphics_error(&error);
+                timphop_shell::log::line(&format!("tarjeta del clima: {error:#}"));
+                self.arm_weather(self.weather.view_retry);
+                return;
+            }
+            self.weather.view_retry = None;
+            self.queue_weather_graphics_trim();
+        }
+        let mut due = self
+            .weather
+            .service
+            .next_deadline(now, self.weather_demand());
+        if let Some(work) = &self.weather.pending
+            && let Some(deadline) = work.deadline
+        {
+            due = Some(due.map_or(deadline, |d| d.min(deadline)));
+        }
+        // Local freshness/expiry also advances while offline, without a request
+        // or a permanent UI clock. Hidden cards have no deadline at all.
+        if let Some(cache) = self.weather.service.cached(now) {
+            due = Some(due.map_or(cache.next_change, |d| d.min(cache.next_change)));
+        }
+        for deadline in [self.weather.view_retry, self.weather.network_retry]
+            .into_iter()
+            .flatten()
+        {
+            due = Some(due.map_or(deadline, |d| d.min(deadline)));
+        }
+        // One local wake at the next hour only while the forecast is open:
+        // remove elapsed columns/date labels without a minute clock or HTTP.
+        if self.weather.popup.is_some() {
+            let unix = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_or(0, |t| t.as_secs());
+            let deadline = match self.weather.popup_hour {
+                Some((hour, deadline)) if hour == unix / 3600 => deadline,
+                _ => {
+                    let deadline = now + Duration::from_secs(3600 - unix % 3600);
+                    self.weather.popup_hour = Some((unix / 3600, deadline));
+                    deadline
+                }
+            };
+            due = Some(due.map_or(deadline, |d| d.min(deadline)));
+        } else {
+            self.weather.popup_hour = None;
+        }
+        self.arm_weather(due);
+        self.sync_weather_popup();
+    }
+
+    fn arm_weather(&mut self, due: Option<Instant>) {
+        let now = Instant::now();
+        if self.weather.due == due
+            || (due.is_some_and(|d| d <= now) && self.weather.due.is_some_and(|old| old <= now))
+        {
+            return;
+        }
+        self.weather.due = due;
+        unsafe {
+            let _ = KillTimer(Some(self.input), TIMER);
+            if let Some(due) = due {
+                let delay = due
+                    .saturating_duration_since(now)
+                    .as_millis()
+                    .clamp(10, u32::MAX as u128) as u32;
+                if SetTimer(Some(self.input), TIMER, delay, None) == 0 {
+                    self.weather.due = None;
+                }
+            }
+        }
+    }
+
+    pub(super) fn weather_tick(&mut self) -> Result<()> {
+        self.arm_weather(None);
+        self.take_weather_result();
+        if self.weather_visible()
+            && self
+                .weather
+                .network_retry
+                .is_some_and(|due| Instant::now() >= due)
+        {
+            self.subscribe_weather_network();
+            self.weather_network()?;
+        }
+        if let Some(work) = &mut self.weather.pending
+            && work
+                .deadline
+                .is_some_and(|deadline| Instant::now() >= deadline)
+        {
+            // One local watchdog, not polling: recover a completed result even
+            // if PostMessage failed, or show unavailable without spawning a
+            // second worker while the original still owns its request.
+            work.deadline = None;
+            timphop_shell::log::line(
+                "clima: respuesta pendiente tras 15 s; se conserva un único trabajador",
+            );
+            self.weather.failed = true;
+            self.weather.revision = self.weather.revision.wrapping_add(1);
+        }
+        if let Some(ticket) = self
+            .weather
+            .service
+            .begin(Instant::now(), self.weather_demand())
+        {
+            self.weather.pending = Some(Pending {
+                ticket,
+                deadline: Some(Instant::now() + Duration::from_secs(15)),
+            });
+            let mailbox = self.weather.mailbox.clone();
+            let router = self.weather.router.clone();
+            let timezone = self
+                .config
+                .display_weather_city()
+                .and_then(|c| c.timezone.clone());
+            let automatic = self.config.weather_location_mode == WeatherLocationMode::Auto;
+            let target = self.input.0 as isize;
+            let spawned = thread::Builder::new()
+                .name("muelle-weather".into())
+                .spawn(move || {
+                    power::set_thread_efficiency(true);
+                    // Client, DNS, TLS, body validation and parsing all stay here.
+                    let started = Instant::now();
+                    let result = (|| {
+                        let mut slot = router
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
+                        if slot.is_none() {
+                            let cache = std::env::var_os("LOCALAPPDATA").map(|dir| {
+                                std::path::PathBuf::from(dir)
+                                    .join("Muelle")
+                                    .join("weather-providers.json")
+                            });
+                            *slot = Some(timphop_weather::Router::new(cache));
+                        }
+                        // Automatic mode follows Windows' configured zone.
+                        // Manual cities must use their own zone, never the PC's.
+                        let timezone =
+                            timezone.or_else(|| automatic.then(windows_weather_timezone).flatten());
+                        slot.as_mut()
+                            .ok_or(timphop_weather::Error::Payload("weather router unavailable"))?
+                            .fetch(ticket.coordinates(), timezone.as_deref(), |diagnostic| {
+                                if diagnostic.code != "ready" || diagnostic.provider != "open_meteo"
+                                {
+                                    timphop_shell::log::line(&format!(
+                                        "clima: proveedor={} estado={} http={}",
+                                        diagnostic.provider,
+                                        diagnostic.code,
+                                        diagnostic
+                                            .status
+                                            .map_or_else(|| "—".into(), |s| s.to_string())
+                                    ));
+                                }
+                            })
+                    })();
+                    if let Err(error) = &result {
+                        timphop_shell::log::line(&format!(
+                            "clima: consulta fallida ({}, {} ms)",
+                            error.diagnostic_code(),
+                            started.elapsed().as_millis()
+                        ));
+                    }
+                    *mailbox
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner) =
+                        Some((ticket, result));
+                    unsafe {
+                        let _ =
+                            PostMessageW(Some(HWND(target as *mut _)), READY, WPARAM(0), LPARAM(0));
+                    }
+                });
+            if spawned.is_err() {
+                timphop_shell::log::line("clima: no se pudo iniciar el trabajador");
+                self.weather.pending = None;
+                self.weather.service.finish(
+                    ticket,
+                    Err(timphop_weather::Error::Payload("worker unavailable")),
+                    Instant::now(),
+                );
+                self.weather.failed = true;
+                self.weather.revision = self.weather.revision.wrapping_add(1);
+            }
+        }
+        self.sync_weather();
+        Ok(())
+    }
+    pub(super) fn weather_ready(&mut self) -> Result<()> {
+        self.take_weather_result();
+        self.sync_weather();
+        Ok(())
+    }
+    fn take_weather_result(&mut self) {
+        let result = self
+            .weather
+            .mailbox
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        if let Some((ticket, result)) = result {
+            if self
+                .weather
+                .pending
+                .as_ref()
+                .is_some_and(|work| work.ticket == ticket)
+            {
+                self.weather.pending = None;
+            }
+            let failed = result.is_err();
+            if self.weather.service.finish(ticket, result, Instant::now()) {
+                self.weather.failed = failed;
+                self.weather.revision = self.weather.revision.wrapping_add(1);
+            }
+        }
+    }
+    pub(super) fn weather_network(&mut self) -> Result<()> {
+        if self.config.weather && self.config.weather_coordinates().is_some() {
+            let online = matches!(
+                status::network(),
+                status::Network::Ethernet
+                    | status::Network::Wifi {
+                        has_internet: true,
+                        ..
+                    }
+            );
+            if !self.weather.network_known || self.weather.online != online {
+                self.weather.online = online;
+                self.weather.network_known = true;
+                self.weather.revision = self.weather.revision.wrapping_add(1);
+                self.sync_weather();
+            }
+        }
+        Ok(())
+    }
+    pub(super) fn weather_event(&mut self, source: HWND, event: usize) -> Result<Option<Outside>> {
+        let Some(card) = self.weather.card.as_ref() else {
+            return Ok(None);
+        };
+        if card.hwnd() != source {
+            return Ok(None);
+        }
+        if event < 2 {
+            self.weather.hovering = event == 1;
+            self.card_hover(event == 1)?;
+            return Ok(None);
+        }
+        // Reordering, OLE drops and Alt+Tab own their interaction. Retain the
+        // tile, but never let queued releases open another UI over them.
+        if self.drag.is_some() || self.drag_over || self.switching {
+            return Ok(None);
+        }
+        let key = card.key;
+        self.weather_action(key, event)
+    }
+
+    /// The pointer entered or left one of the Dock's cards.
+    pub(super) fn card_hover(&mut self, entered: bool) -> Result<()> {
+        let event = usize::from(entered);
+        {
+            // Reordering, OLE drag and Alt+Tab keep their own hover controller.
+            if self.drag.is_some() || self.drag_over || self.switching {
+                return Ok(());
+            }
+            if event == 1
+                && (self.hovering
+                    || self.pointed
+                    || self.amount.target != 0.0
+                    || self.slide.target != 0.0
+                    || self.preview.is_some())
+            {
+                // The card can intercept input while the Dock is still sliding.
+                // Finish revealing it and transfer the hold without a hide pulse.
+                self.hovering = false;
+                self.pointed = false;
+                self.hovered = None;
+                self.amount.target = 0.0;
+                self.slide.target = 0.0;
+                self.last_frame = Instant::now();
+                self.close_preview();
+                self.place_windows()?;
+                self.render()?;
+            }
+            if event == 1 {
+                // Closing an app preview can arm this timer: cancel it after
+                // the transfer, with the weather hold already established.
+                unsafe {
+                    let _ = KillTimer(Some(self.input), HIDE_TIMER);
+                }
+            }
+            if event == 0 && self.config.hides_automatically() {
+                unsafe {
+                    SetTimer(Some(self.input), HIDE_TIMER, HIDE_DELAY_MS, None);
+                }
+            }
+            Ok(())
+        }
+    }
+
+    fn weather_action(&mut self, key: Key, event: usize) -> Result<Option<Outside>> {
+        if event == 2 && self.config.weather_coordinates().is_none() {
+            let rect = key.placement.bounds;
+            return Ok(Some(Outside::OpenSettings {
+                page: crate::shell_work::SettingsPage::Weather,
+                point: POINT {
+                    x: rect.left + (rect.right - rect.left) / 2,
+                    y: rect.top,
+                },
+            }));
+        }
+        if event == 2 && menu::needs_native_menu() {
+            return self.accessible_weather_menu();
+        }
+        if event == 2 {
+            self.toggle_weather_popup()?;
+            return Ok(None);
+        }
+        let r = key.placement.bounds;
+        let text = weather::text::text(key.language);
+        let mut items = vec![MenuItem::Header(text.title.to_owned())];
+        if let Some(cache) = self.weather.service.cached(Instant::now()) {
+            let degrees =
+                weather::degrees(cache.forecast.current.temperature_c, key.temperature_unit);
+            items.push(MenuItem::Header(format!(
+                "{}{} · {}",
+                degrees.trim_end_matches('°'),
+                key.temperature_unit.symbol(),
+                text.condition(cache.forecast.current.condition)
+            )));
+        }
+        items.extend([
+            MenuItem::Separator,
+            MenuItem::action(SETTINGS, text.settings),
+            MenuItem::action(SOURCE, timphop_weather::ATTRIBUTION),
+            MenuItem::action(MET_SOURCE, timphop_weather::MET_ATTRIBUTION),
+            MenuItem::Separator,
+            MenuItem::action(DISABLE, text.disable),
+        ]);
+        Ok(Some(Outside::Menu(MenuRequest {
+            gfx: self.gfx.clone(),
+            target: MenuTarget::Weather,
+            items,
+            anchor: POINT {
+                x: (r.left + r.right) / 2,
+                y: r.top,
+            },
+            placement: menu::Placement::Above,
+            look: key.look,
+        })))
+    }
+    pub(super) fn weather_command(
+        &mut self,
+        command: u32,
+        point: POINT,
+    ) -> Result<Option<Outside>> {
+        Ok(match command {
+            SOURCE => Some(Outside::Open(timphop_weather::ATTRIBUTION_URL.into())),
+            MET_SOURCE => Some(Outside::Open(timphop_weather::MET_ATTRIBUTION_URL.into())),
+            SETTINGS => Some(Outside::OpenSettings {
+                page: crate::shell_work::SettingsPage::Weather,
+                point,
+            }),
+            DISABLE => {
+                disable_weather(&timphop_config::default_path())?;
+                self.config.weather = false;
+                self.sync_weather();
+                self.refresh_dock()?;
+                self.hide_if_unused()?;
+                None
+            }
+            _ => None,
+        })
+    }
+    pub(super) fn weather_after_menu(&mut self, pointer: HWND) {
+        self.clock_after_menu(pointer);
+        self.weather.hovering = self
+            .weather
+            .card
+            .as_ref()
+            .is_some_and(|card| card.track_after_menu(pointer == card.hwnd()));
+    }
+}
+
+#[path = "weather/popup.rs"]
+mod popup;
+
+#[path = "weather/recovery.rs"]
+mod recovery;
+
+#[path = "weather/accessibility.rs"]
+mod accessibility;
+
+#[cfg(test)]
+#[path = "weather/input_tests.rs"]
+mod input_tests;
