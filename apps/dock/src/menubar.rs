@@ -462,4 +462,580 @@ impl Look {
         74.0 + Provider::ALL
             .into_iter()
             .filter(|provider| self.active_providers.has(*provider))
-            .map(|provide
+            .map(|provider| usage_row_height(self.usage.get(provider)))
+            .sum::<f32>()
+    }
+
+    fn panel_content_height(&self) -> f32 {
+        match self.panel {
+            Some(Island::Music) if self.library_open => self.player_height() + LIBRARY_HEIGHT,
+            Some(Island::Music) => self.player_height(),
+            Some(Island::Volume) => 180.0,
+            Some(Island::Network) => match &self.wifi {
+                Some(wifi) => wifi_list_height(wifi),
+                None => network_panel_height(self.status.network),
+            },
+            Some(Island::Notice) => NOTICE_HEIGHT,
+            Some(Island::Usage) => self.usage_content_height(),
+            None => 0.0,
+        }
+    }
+
+    fn panel_height(&self) -> f32 {
+        let natural = self.panel_content_height();
+        if self.panel == Some(Island::Usage) {
+            let available = (self.screen.bottom - self.screen.top) as f32 / self.scale
+                - HEIGHT
+                - PANEL_GAP
+                - PANEL_SHADOW_MARGIN;
+            natural.min(available.max(0.0))
+        } else {
+            natural
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Island {
+    Music,
+    Usage,
+    /// The volume slider under the speaker icon (issue #55): not opened
+    /// from the island, so it has no trigger there.
+    Volume,
+    /// A Claude Code notice, which stays until it is answered or expires.
+    Notice,
+    /// The network menu under the network icon, as macOS shows its Wi-Fi
+    /// menu: also opened from its icon only.
+    Network,
+}
+
+impl Island {
+    /// Whether it hangs under an icon of the bar rather than the island.
+    fn hangs_from_icon(self) -> bool {
+        matches!(self, Island::Volume | Island::Network)
+    }
+}
+
+#[derive(Clone, Copy, Default, PartialEq)]
+struct Span {
+    left: f32,
+    right: f32,
+}
+
+impl Span {
+    fn width(self) -> f32 {
+        self.right - self.left
+    }
+    fn fraction(self, x: f32) -> Option<f64> {
+        (x.is_finite() && self.width() > 0.0)
+            .then(|| f64::from(((x - self.left) / self.width()).clamp(0.0, 1.0)))
+    }
+}
+
+struct SeekGesture {
+    span: Span,
+    track: Track,
+    fraction: f64,
+    pending: Option<(u64, Instant)>,
+}
+
+impl SeekGesture {
+    fn settled(&self, current: Option<&Track>, result: Option<bool>, now: Instant) -> bool {
+        match result {
+            None => false,
+            Some(false) => true,
+            Some(true) => self
+                .track
+                .timeline
+                .zip(current.and_then(|track| track.timeline))
+                .is_some_and(|(target, actual)| {
+                    target
+                        .preview(self.fraction)
+                        .position_at(now)
+                        .abs_diff(actual.position_at(now))
+                        <= Duration::from_secs(3)
+                }),
+        }
+    }
+}
+
+/// A volume slider in window pixels, from `start` (0 %) to `end` (100 %):
+/// upwards for the speaker's capsule, rightwards for the player card's.
+/// `across` is its centre on the other axis: a slider that moved sideways is
+/// another slider, and a redraw ends a drag on the old one.
+#[derive(Clone, Copy, Default, PartialEq)]
+struct VolumeTrack {
+    start: f32,
+    end: f32,
+    across: f32,
+    horizontal: bool,
+}
+
+#[derive(Clone, Copy)]
+enum IslandAction {
+    Toggle(Island),
+    Media(MediaControl),
+    Player(u64),
+    Volume(VolumeTrack),
+    Seek(Span),
+    Mute,
+    Refresh,
+    ScrollUsage(i8),
+    ToggleLibrary,
+    FocusSearch,
+    ClearSearch,
+    RefreshLibrary,
+    Notice(notice::NoticeButton),
+    /// The network menu's list of Wi-Fi networks, in place of the menu.
+    NetworkList,
+    /// Windows' network settings, from the network menu.
+    NetworkSettings,
+    /// Back from the Wi-Fi list to the network menu.
+    NetworkBack,
+    /// Turns Wi-Fi on or off.
+    WifiPower,
+    /// Joins the network at this place in the list.
+    WifiConnect(usize),
+    WifiDisconnect,
+    WifiRefresh,
+    /// Windows' Wi-Fi settings.
+    WifiSettings,
+    /// Windows' location settings, which let desktop apps list networks.
+    LocationSettings,
+}
+
+/// Identifies a cached cover brush (either real embedded/SMTC artwork or one
+/// of the 12 deterministic gradient covers at a given pixel size).
+#[derive(Clone)]
+enum CoverKey {
+    Artwork(Arc<timphop_shell::icons::IconImage>),
+    Gradient { palette: usize, side: u32 },
+}
+
+impl CoverKey {
+    fn matches(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Artwork(a), Self::Artwork(b)) => Arc::ptr_eq(a, b),
+            (
+                Self::Gradient {
+                    palette: p1,
+                    side: s1,
+                },
+                Self::Gradient {
+                    palette: p2,
+                    side: s2,
+                },
+            ) => p1 == p2 && s1 == s2,
+            _ => false,
+        }
+    }
+}
+
+/// Viewport hit geometry for the scrolled local song list.
+struct LibraryListHit {
+    bounds: (f32, f32, f32, f32),
+    row_stride: f32,
+    song_ids: Vec<u64>,
+}
+
+#[derive(Clone, Copy)]
+struct IslandHit {
+    bounds: (f32, f32, f32, f32),
+    action: IslandAction,
+}
+
+/// A retained, clipped body. Wheel/arrow input only changes its transform and
+/// arrow opacity; no quota queries or redraws.
+struct UsageViewport {
+    content: ContainerVisual,
+    maximum: f32,
+    scale: f32,
+    bounds: (f32, f32, f32, f32),
+    up: SpriteVisual,
+    down: SpriteVisual,
+}
+
+/// Virtualized song list viewport + macOS-style pill scrollbar.
+/// Wheel and thumb drag move `content` and `thumb` on the GPU via `SetOffset`;
+/// only crossing the sliding window boundary rebuilds the small row window.
+struct LibraryViewport {
+    content: ContainerVisual,
+    thumb: ShapeVisual,
+    maximum: f32,
+    scale: f32,
+    bounds: (f32, f32, f32, f32),
+    track_bounds: (f32, f32, f32, f32),
+    thumb_x: f32,
+    track_top: f32,
+    track_height: f32,
+    thumb_height: f32,
+    window_track_top: f32,
+    viewport_logical: f32,
+    row_logical: f32,
+    window_start: usize,
+    window_end: usize,
+    total_rows: usize,
+}
+
+#[derive(Clone, Copy)]
+struct LibraryDrag {
+    grab_offset: f32,
+}
+
+#[derive(Clone, Copy)]
+struct LibrarySearchHit {
+    bounds: (f32, f32, f32, f32),
+    text_left: f32,
+    scroll_x: f32,
+    scale: f32,
+}
+
+impl IslandHit {
+    fn at(&self, x: f32, y: f32) -> bool {
+        let (left, top, right, bottom) = self.bounds;
+        x >= left && x < right && y >= top && y < bottom
+    }
+}
+
+struct ExitAnimation {
+    batch: CompositionScopedBatch,
+    completed: i64,
+}
+
+/// Only these retained visuals move during a volume gesture. Album artwork,
+/// track labels and the rest of the menu bar keep their existing visual tree.
+struct VolumeControls {
+    fill: CompositionRoundedRectangleGeometry,
+    /// The capsule's percentage; the player card shows none.
+    value: Option<SpriteVisual>,
+    geometry: IslandGeometry,
+    length: f32,
+    horizontal: bool,
+    position_percent: Option<u8>,
+    label_percent: u8,
+}
+
+/// Only the progress fill and time labels change while the popup is open.
+struct ProgressControls {
+    fill: CompositionRoundedRectangleGeometry,
+    elapsed: SpriteVisual,
+    total: SpriteVisual,
+    geometry: IslandGeometry,
+    width: f32,
+    elapsed_seconds: Option<u64>,
+    total_seconds: Option<u64>,
+}
+
+impl ProgressControls {
+    fn paint(&mut self, gfx: &Gfx, timeline: media::Timeline, now: Instant) -> Result<()> {
+        let position = timeline.position_at(now);
+        let px = |v| self.geometry.px(v);
+        let filled = self.width * (position.as_secs_f64() / timeline.duration.as_secs_f64()) as f32;
+        self.fill.SetSize(Vector2::new(filled, px(4.0)))?;
+        self.fill
+            .SetCornerRadius(Vector2::new(px(2.0).min(filled / 2.0), px(2.0)))?;
+        for (visual, cached, seconds, right) in [
+            (
+                &self.elapsed,
+                &mut self.elapsed_seconds,
+                position.as_secs(),
+                false,
+            ),
+            (
+                &self.total,
+                &mut self.total_seconds,
+                timeline.duration.as_secs(),
+                true,
+            ),
+        ] {
+            if *cached == Some(seconds) {
+                continue;
+            }
+            let label = gfx.text_brush_sized(
+                &media_time(seconds),
+                self.geometry.scale,
+                10.0,
+                false,
+                self.geometry.ink(),
+            )?;
+            visual.SetBrush(&label.brush.cast::<CompositionBrush>()?)?;
+            visual.SetSize(Vector2::new(label.width, label.height))?;
+            if right {
+                visual.SetOffset(Vector3::new(
+                    px(26.0) + self.width - label.width,
+                    px(148.0),
+                    0.0,
+                ))?;
+            }
+            *cached = Some(seconds);
+        }
+        Ok(())
+    }
+}
+
+impl VolumeControls {
+    fn move_to(&mut self, percent: u8) -> Result<()> {
+        if self.position_percent == Some(percent) {
+            return Ok(());
+        }
+        let px = |v| self.geometry.px(v);
+        let filled = self.length * f32::from(percent) / 100.0;
+        if self.horizontal {
+            self.fill.SetSize(Vector2::new(filled, px(4.0)))?;
+            self.fill
+                .SetCornerRadius(Vector2::new(px(2.0).min(filled / 2.0), px(2.0)))?;
+        } else {
+            self.fill.SetSize(Vector2::new(px(4.0), filled))?;
+            self.fill
+                .SetOffset(Vector2::new(0.0, self.length - filled))?;
+            self.fill
+                .SetCornerRadius(Vector2::new(px(2.0), px(2.0).min(filled / 2.0)))?;
+        }
+        self.position_percent = Some(percent);
+        Ok(())
+    }
+
+    fn paint(&mut self, gfx: &Gfx, percent: u8) -> Result<()> {
+        self.move_to(percent)?;
+        if let Some(value) = &self.value
+            && self.label_percent != percent
+        {
+            let label = gfx.text_brush_sized(
+                &format!("{percent}%"),
+                self.geometry.scale,
+                10.5,
+                false,
+                self.geometry.ink(),
+            )?;
+            value.SetBrush(&label.brush.cast::<CompositionBrush>()?)?;
+            value.SetSize(Vector2::new(label.width, label.height))?;
+            value.SetOffset(Vector3::new(
+                (self.geometry.width - label.width) / 2.0,
+                self.geometry.px(12.0),
+                0.0,
+            ))?;
+            self.label_percent = percent;
+        }
+        Ok(())
+    }
+}
+
+impl Drop for ExitAnimation {
+    fn drop(&mut self) {
+        let _ = self.batch.RemoveCompleted(self.completed);
+    }
+}
+
+pub struct MenuBar {
+    bluetooth: Option<bluetooth::Monitor>,
+    /// In the bar row, where the pointer keeps the volume slider open: the
+    /// speaker and the width of the slider under it. Empty while closed.
+    /// The icon a panel was opened from and that panel, side by side: the
+    /// pointer may rest anywhere along them.
+    icon_row_span: Span,
+    /// The button whose menu hangs from the bar, which stays on screen
+    /// for it.
+    held: Option<Action>,
+    /// The user's picture for the icon, with the file it came from.
+    picture: Option<(String, timphop_shell::icons::IconImage)>,
+    /// The middle of the icon, in window pixels, while it shows.
+    icon_center: Option<(f32, f32)>,
+    /// The network's name, read when its menu opens.
+    network_name: Option<String>,
+    /// The network menu shows its list of Wi-Fi networks.
+    network_list: bool,
+    accessories: Option<accessories::Monitor>,
+    accessories_enabled: bool,
+    accessory_retry_at: Instant,
+    /// The system monitor's counters, only while it samples (issue #64).
+    monitor: Option<timphop_shell::monitor::Sampler>,
+    monitor_reading: timphop_shell::monitor::Reading,
+    /// Widest each monitor column has been at this scale: digits changing
+    /// width must not shift the rest of the bar every two seconds.
+    monitor_widths: (f32, [f32; 2]),
+    hwnd: HWND,
+    _target: DesktopWindowTarget,
+    /// Stable parent: content refreshes must not restart reveal animations.
+    surface: ContainerVisual,
+    /// Parent of `surface` that dims the bar of a display not in use
+    /// (`set_dimmed`), apart from the reveal fades on `surface`.
+    dimmer: ContainerVisual,
+    dimmed: bool,
+    appbar: Option<AppBar>,
+    app_name: String,
+    look: Option<Look>,
+    tray: Option<tray::Watch>,
+    tray_registry: Option<RegistryWatch>,
+    /// Clickable spans, in window pixels.
+    zones: Vec<(f32, f32, Action)>,
+    visible: bool,
+    /// Whether the bar hides now, until the pointer reaches the top edge:
+    /// always with "Automatically hide", and with "Intelligent" while the
+    /// window in front reaches under it (`covered`).
+    auto_hide: bool,
+    /// The user's choice of hiding (`Config::menu_bar_auto_hide`).
+    hide_setting: bool,
+    /// Intelligent hiding (`Config::menu_bar_smart_hide`, issue #61): like
+    /// the dock's, the bar hides only while the window in front reaches
+    /// under it. It reserves no strip of the screen then, or each switch
+    /// would resize every maximized window.
+    smart: bool,
+    /// The window in front reaches under the bar (see `set_covered`).
+    covered: bool,
+    /// With auto-hide on: the pointer is at the top edge, so the bar shows.
+    revealed: bool,
+    hide_until: Option<Instant>,
+    animation_epoch: usize,
+    exit_animation: Option<ExitAnimation>,
+    /// Where the full bar goes on screen.
+    bounds: RECT,
+    status: Status,
+    widgets: MenuBarWidgets,
+    /// What the clock opens (`Config::menu_bar_clock_target`). Not drawn, so
+    /// it lives outside `widgets` and changing it redraws nothing.
+    clock_target: Option<String>,
+    usage: Option<UsageMonitor>,
+    /// Where each provider sits in the closed island, as screen x.
+    usage_anchors: Vec<(Provider, i32)>,
+    /// A moment for the crab, waiting for the dock (see `take_cue`).
+    cue: Option<(mascot::Act, i32)>,
+    /// Whether the network was up at the last reading (`None` before the
+    /// first), since when it is down, and whether that was told.
+    online: Option<bool>,
+    offline_since: Option<Instant>,
+    offline_told: bool,
+    media: Option<media::Watch>,
+    /// Since when the player has shown no track while the bar still shows
+    /// its last one (see `TRACK_GAP`).
+    track_gone_since: Option<Instant>,
+    /// "Show what is playing": off, nothing listens to media sessions.
+    music_bars: Vec<ShapeVisual>,
+    music_meter: Option<timphop_shell::audio_meter::Watch>,
+    media_enabled: bool,
+    local_music_enabled: bool,
+    local_music_folder: Option<String>,
+    library_open: bool,
+    library_search: timphop_search::textfield::TextField,
+    library_typing: timphop_search::input::Typing,
+    library_search_focused: bool,
+    library_search_hit: Option<LibrarySearchHit>,
+    library_search_drag: bool,
+    suppress_search_release: bool,
+    last_search_click: Option<(Instant, f32)>,
+    library_selected: Option<usize>,
+    library_scroll: f32,
+    library_viewport: Option<LibraryViewport>,
+    library_drag: Option<LibraryDrag>,
+    suppress_library_release: bool,
+    library_list_hit: Option<LibraryListHit>,
+    /// Lazy cache of up to 12 gradient mini-covers for library rows at one pixel size.
+    library_covers: (u32, [Option<CompositionSurfaceBrush>; 12]),
+    cover: Option<(CoverKey, CompositionSurfaceBrush)>,
+    popup_cover: Option<(CoverKey, CompositionSurfaceBrush)>,
+    volume_drag: Option<VolumeTrack>,
+    seek_gesture: Option<SeekGesture>,
+    suppress_seek_release: bool,
+    pending_volume: Option<u8>,
+    volume_target: Option<u8>,
+    volume_controls: Option<VolumeControls>,
+    progress_controls: Option<ProgressControls>,
+    progress_timer: bool,
+    usage_scroll: f32,
+    usage_viewport: Option<UsageViewport>,
+    suppress_volume_release: bool,
+    panel: Option<Island>,
+    /// Island trigger the pointer is dwelling on while waiting for `ISLAND_HOVER_TIMER`.
+    hover_island: Option<Island>,
+    /// Retained container visual for the expanded island popup, used for smooth
+    /// GPU-composited open, switch, and close animations.
+    panel_visual: Option<ContainerVisual>,
+    panel_exit: Option<ExitAnimation>,
+    panel_epoch: usize,
+    /// The maximized window the bar takes its colour from, and that colour.
+    window_source: isize,
+    window_color: Option<[u8; 3]>,
+    visual_height: i32,
+    triggers_span: Span,
+    /// The AI capsules apart from the island; empty without them.
+    usage_span: Span,
+    /// How the grown notch opens and closes; `None` for other popups.
+    merged_clip: Option<merged::MergedClip>,
+    previous_reveal: Option<merged::Reveal>,
+    /// When the grown notch last started opening, and from what.
+    opening: Option<(Instant, merged::Reveal)>,
+    notice: Option<crate::claude::Notice>,
+    /// The notice is on its way out.
+    notice_closing: bool,
+    /// The island's own extent, where the grown notch closes to.
+    closed_island: Span,
+    /// The window size its region was last cut to.
+    region: (i32, i32),
+    panel_span: Span,
+    /// The widest free stretch of the bar, where the mascot can walk (see
+    /// `walkway`), in window pixels; empty when there is too little.
+    walk_span: Span,
+    island_hits: Vec<IslandHit>,
+    outside_click_hook: Option<HHOOK>,
+    keyboard: Option<keyboard::MusicKeyboard>,
+    /// Held for their callbacks; dropping them unsubscribes.
+    _network: Option<NetworkWatch>,
+    /// Hears when apps start or stop using the microphone or camera.
+    privacy_watch: Option<RegistryWatch>,
+    /// Windows' taskbar preferences, including the battery percentage.
+    settings_watch: Option<RegistryWatch>,
+    /// Search uses its own Windows preference key.
+    search_watch: Option<RegistryWatch>,
+    /// Airplane mode on or off, which may not change any connection.
+    airplane_watch: Option<RegistryWatch>,
+    /// Energy saver on or off arrives as `WM_POWERBROADCAST`; glass follows.
+    _saver_watch: Option<timphop_shell::power::SaverWatch>,
+    audio: Option<AudioWatch>,
+    /// Set on a copy of the bar for another display (see `create_mirror`):
+    /// it draws what the primary bar reads and reads nothing itself.
+    mirror: Option<Mirror>,
+    /// The copies on the other displays, kept in step by `apply_look`.
+    mirrors: Vec<MenuBar>,
+    /// The display of the window in front, when known: the app name is
+    /// dimmed on the bars of the other displays.
+    active_display: Option<RECT>,
+    /// Tracks whether `INPUT_TIMER` is currently armed on this window.
+    input_timer_active: bool,
+}
+
+/// What a copy of the bar on another display needs of its own.
+struct Mirror {
+    /// The display it is on, as its screen rectangle.
+    display: RECT,
+    /// What it last drew, from the primary bar's look: redrawn as is when
+    /// it shows again, without reading anything.
+    source: Option<Look>,
+}
+
+/// A part of the island that its context menu can hide.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IslandSection {
+    /// The music player.
+    Player,
+    /// AI usage, in the island or in its own capsules.
+    Usage,
+}
+
+/// What reaches a copy of the bar on another display (see `mirror_proc`).
+pub enum MirrorEvent {
+    /// Button down: a seek or volume drag may start.
+    Press(f32, f32),
+    /// Button up: ends a drag, or else is a click.
+    Release(f32, f32),
+    Context(f32, f32),
+    /// The mouse capture was lost during a drag.
+    CaptureLost,
+    PointerMoved(f32, f32),
+    CheckPointer,
+    IslandHover,
+    FinishHide(Option<usize>),
+    FinishPanelClose(Option<usize>),
+    Scroll(POINT, i16),
+    VolumeFlush,
+    ProgressTick,
+    Dismiss,
+}
