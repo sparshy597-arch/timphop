@@ -562,3 +562,270 @@ mod tests {
         assert!(soc.0.is_empty());
         let mut adc = Script(std::collections::VecDeque::from([
             (hidpp_request(0xff, 0, 1, &[0, 0, 19]), vec![4, 0, 19]),
+            (hidpp_request(0xff, 0, 0, &[0x10, 4]), vec![0, 0, 0]),
+            (hidpp_request(0xff, 0, 0, &[0x10, 0]), vec![0, 0, 0]),
+            (hidpp_request(0xff, 0, 0, &[0x1f, 0x20]), vec![6, 0, 0]),
+            (hidpp_request(0xff, 6, 0, &[]), vec![0x0f, 0xa0, 1]),
+        ]));
+        assert_eq!(
+            logitech_headset(&mut adc, 19)?,
+            Some(Reading {
+                slot: 0,
+                kind: Kind::Headset,
+                percent: None
+            })
+        );
+        assert!(adc.0.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn g305_uses_its_reported_battery_status_without_unified_battery() -> Result<()> {
+        let profile = profile_path(r"\\?\hid#vid_046d&pid_c53f&mi_02#instance")
+            .ok_or_else(|| anyhow::anyhow!("missing G305 receiver"))?;
+        assert_eq!(profile.slots, 1);
+        let mut wire = Script(std::collections::VecDeque::from([
+            (hidpp_request(1, 0, 1, &[0, 0, 23]), vec![4, 2, 23]),
+            (hidpp_request(1, 0, 0, &[0, 5]), vec![3, 0, 0]),
+            (hidpp_request(1, 3, 2, &[]), vec![3]),
+            (hidpp_request(1, 0, 0, &[0x10, 4]), vec![0, 0, 0]),
+            (hidpp_request(1, 0, 0, &[0x10, 0]), vec![5, 0, 0]),
+            (hidpp_request(1, 5, 0, &[]), vec![90, 50, 0]),
+        ]));
+        assert_eq!(
+            logitech(&mut wire, 1, 23)?,
+            Some(Reading {
+                slot: 1,
+                kind: Kind::Mouse,
+                percent: Some(90),
+            })
+        );
+        assert!(wire.0.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn discrete_unified_levels_are_not_promoted_to_percentages() -> Result<()> {
+        let mut wire = Script(std::collections::VecDeque::from([
+            (hidpp_request(1, 0, 1, &[0, 0, 19]), vec![3, 0, 19]),
+            (hidpp_request(1, 0, 0, &[0, 5]), vec![3, 0, 0]),
+            (hidpp_request(1, 3, 2, &[]), vec![3]),
+            (hidpp_request(1, 0, 0, &[0x10, 4]), vec![5, 0, 0]),
+            (hidpp_request(1, 5, 0, &[]), vec![15, 0]),
+            (hidpp_request(1, 5, 1, &[]), vec![0, 8, 0, 0]),
+            (hidpp_request(1, 0, 0, &[0x10, 0]), vec![0, 0, 0]),
+        ]));
+        assert_eq!(logitech(&mut wire, 1, 19)?.and_then(|r| r.percent), None);
+        assert!(wire.0.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn battery_status_unknown_and_failure_values_stay_unknown() {
+        for raw in [
+            vec![],
+            vec![90],
+            vec![90, 50],
+            vec![0, 0, 0],
+            vec![101, 0, 0],
+            vec![255, 0, 0],
+            vec![90, 50, 5],
+            vec![90, 50, 255],
+        ] {
+            assert_eq!(battery_status_percent(&raw), None, "{raw:?}");
+        }
+        assert_eq!(battery_status_percent(&[100, 90, 3]), Some(100));
+        assert_eq!(battery_status_percent(&[20, 5, 0]), Some(20));
+    }
+
+    #[test]
+    fn receiver_collections_share_only_the_same_physical_usb_instance() {
+        let short = r"\\?\hid#vid_046d&pid_c53f&mi_02&col01#7&12345678&0&0000#{hid-guid}";
+        let long = r"\\?\hid#vid_046d&pid_c53f&mi_02&col02#7&12345678&0&0001#{hid-guid}";
+        assert_eq!(receiver_key(short), receiver_key(long));
+        assert_ne!(
+            receiver_key(short),
+            receiver_key(&long.replace("12345678", "87654321"))
+        );
+        assert_ne!(
+            receiver_key(short),
+            receiver_key(&long.replace("mi_02", "mi_01"))
+        );
+        assert_eq!(
+            receiver_key(short),
+            receiver_key(&short.to_ascii_uppercase())
+        );
+        assert!(receiver_key(&short.replace("col01", "colzz")).is_none());
+    }
+
+    #[test]
+    fn malformed_wrong_nonce_and_legacy_protocol_replies_fail_without_panicking() {
+        struct Reply(Vec<u8>);
+        impl Wire for Reply {
+            fn exchange(&mut self, _: &[u8], _: impl Fn(&[u8]) -> bool) -> Result<Vec<u8>> {
+                Ok(self.0.clone())
+            }
+        }
+        for reply in [
+            vec![],
+            vec![0x11],
+            vec![0x10, 1, 0, 0x1c, 4, 2, 22],
+            vec![0x10, 1, 0x8f, 0, 0x1c, 1, 0],
+        ] {
+            assert!(logitech(&mut Reply(reply), 1, 23).is_err());
+        }
+    }
+    #[test]
+    fn receiver_discovery_sends_only_queries_and_preserves_an_exact_zero() -> Result<()> {
+        let mut wire = Script(std::collections::VecDeque::from([
+            (hidpp_request(1, 0, 1, &[0, 0, 42]), vec![4, 0, 42]),
+            (hidpp_request(1, 0, 0, &[0, 5]), vec![3, 0, 0]),
+            (hidpp_request(1, 3, 2, &[]), vec![3]),
+            (hidpp_request(1, 0, 0, &[0x10, 4]), vec![5, 0, 0]),
+            (hidpp_request(1, 5, 0, &[]), vec![15, 2]),
+            (hidpp_request(1, 5, 1, &[]), vec![0, 1, 0, 0]),
+        ]));
+        let result = logitech(&mut wire, 1, 42)?;
+        assert_eq!(
+            result,
+            Some(Reading {
+                slot: 1,
+                kind: Kind::Mouse,
+                percent: Some(0)
+            })
+        );
+        assert!(wire.0.is_empty());
+        Ok(())
+    }
+    #[test]
+    fn unknown_models_and_wrong_interfaces_are_never_probed() {
+        assert!(profile_path(r"\\?\hid#vid_1038&pid_2202&mi_03#instance").is_some());
+        for path in [
+            r"\\?\hid#vid_1038&pid_2202&mi_00#instance",
+            r"\\?\hid#vid_046d&pid_ffff&mi_02#instance",
+            r"\\server\hid#vid_046d&pid_c52b&mi_02",
+            r"C:\data",
+        ] {
+            assert!(profile_path(path).is_none());
+        }
+    }
+    #[test]
+    fn replies_must_belong_to_the_slot_feature_and_software() {
+        let request = hidpp_request(1, 3, 1, &[]);
+        let mut response = request;
+        assert!(hidpp_matches(&request, &response));
+        for index in [0, 1, 2, 3] {
+            response = request;
+            response[index] ^= 1;
+            assert!(!hidpp_matches(&request, &response));
+        }
+        assert!(!hidpp_matches(&request, &request[..6]));
+        let mut short = request[..7].to_vec();
+        short[0] = 0x10;
+        assert!(hidpp_matches(&request, &short));
+        short[3] = 0x10; // A device event, not a reply for our software ID.
+        assert!(!hidpp_matches(&request, &short));
+    }
+    #[test]
+    fn approximate_levels_errors_and_zero_remain_distinct() {
+        assert_eq!(unified_percent(&[15, 2], &[0, 1, 0, 0]), Some(0));
+        assert_eq!(unified_percent(&[15, 0], &[0, 8, 0, 0]), None);
+        assert_eq!(unified_percent(&[15, 2], &[101, 0, 0, 0]), None);
+        assert_eq!(unified_percent(&[15, 2], &[50, 0, 4, 0]), None);
+        let raw = [0, 0xb0, 0, 0, 3, 0, 0, 0];
+        assert_eq!(
+            nova(Model::NovaPercent, &raw).and_then(|r| r.percent),
+            Some(0)
+        );
+        assert_eq!(
+            nova(Model::NovaDiscrete, &raw).and_then(|r| r.percent),
+            None
+        );
+        let mut offline = raw;
+        offline[4] = 0;
+        assert!(nova(Model::NovaPercent, &offline).is_none());
+        assert!(nova(Model::NovaPercent, &[0xb0, 3]).is_none());
+    }
+
+    /// Replies captured from a Redragon M916 PRO 1K receiver (3554:F5D5).
+    struct Compx(std::collections::VecDeque<(u8, Vec<u8>)>);
+    impl Wire for Compx {
+        fn exchange(&mut self, request: &[u8], matches: impl Fn(&[u8]) -> bool) -> Result<Vec<u8>> {
+            let (command, reply) = self
+                .0
+                .pop_front()
+                .ok_or_else(|| anyhow::anyhow!("unexpected device command"))?;
+            assert_eq!(request, compx_request(command));
+            ensure!(matches(&reply), "fixture response mismatch");
+            Ok(reply)
+        }
+    }
+    fn frame(hex: &str) -> Vec<u8> {
+        hex.split('-')
+            .map(|byte| u8::from_str_radix(byte, 16).unwrap_or_default())
+            .collect()
+    }
+    const ONLINE: &str = "08-03-00-00-00-01-01-72-E8-E3-00-00-00-00-00-00-0B";
+    const ASLEEP: &str = "08-03-00-00-00-01-00-72-E8-E3-00-00-00-00-00-00-0C";
+
+    #[test]
+    fn compx_requests_carry_the_vendor_checksum() {
+        assert_eq!(
+            compx_request(4),
+            [8, 4, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x49]
+        );
+        assert!(compx_matches(3, &frame(ONLINE)));
+        let mut corrupted = frame(ONLINE);
+        corrupted[6] = 2;
+        assert!(!compx_matches(3, &corrupted));
+        // An unsolicited status frame is not a reply to the battery query.
+        assert!(!compx_matches(4, &frame(ONLINE)));
+        assert!(!compx_matches(3, &frame(ONLINE)[..16]));
+    }
+
+    #[test]
+    fn compx_reads_the_mouse_percentage_only_while_it_is_linked() -> Result<()> {
+        for (battery, percent) in [
+            ("08-04-00-00-00-02-23-00-0E-93-00-00-00-00-00-00-83", 35),
+            ("08-04-00-00-00-02-5F-01-0F-EF-00-00-00-00-00-00-E9", 95),
+        ] {
+            let mut wire = Compx(std::collections::VecDeque::from([
+                (3, frame(ONLINE)),
+                (4, frame(battery)),
+            ]));
+            assert_eq!(
+                compx(&mut wire)?,
+                Some(Reading {
+                    slot: 1,
+                    kind: Kind::Mouse,
+                    percent: Some(percent),
+                })
+            );
+            assert!(wire.0.is_empty());
+        }
+        // Asleep: no battery query is sent and nothing is invented.
+        let mut asleep = Compx(std::collections::VecDeque::from([(3, frame(ASLEEP))]));
+        assert_eq!(compx(&mut asleep)?, None);
+        let mut invalid = frame("08-04-00-00-00-02-65-00-0E-93-00-00-00-00-00-00-00");
+        invalid[16] = compx_checksum(&invalid[..16]);
+        let mut wire = Compx(std::collections::VecDeque::from([
+            (3, frame(ONLINE)),
+            (4, invalid),
+        ]));
+        assert!(compx(&mut wire).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn compx_receiver_is_probed_only_on_its_vendor_collection() {
+        let path = r"\\?\hid#vid_3554&pid_f5d5&mi_01&col05#8&32a93cd8&0&0004#{4d1e55b2-f16f-11cf-88cb-001111000030}";
+        let profile = profile_path(path);
+        assert_eq!(profile.map(|p| p.model), Some(Model::Compx));
+        assert!(profile_path(&path.replace("mi_01", "mi_00")).is_none());
+        let Some(profile) = profile else { return };
+        assert!(profile.accepts_collection(0xff02, 2, 17, 17));
+        assert!(!profile.accepts_collection(0xff03, 0, 8, 0));
+        assert!(!profile.accepts_collection(0xff02, 2, 17, 0));
+        assert_eq!(profile.output_report(17), 8);
+    }
+}
