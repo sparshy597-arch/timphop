@@ -118,4 +118,15 @@ mod tests {
                 assert!(
                     enabled,
                     "forecast rows must be reachable to Narrator via native keyboard navigation"
-    
+                );
+                assert!(!label.is_empty());
+                assert!(command == SETTINGS || command == SOURCE || command >= 100);
+                if command >= 100 {
+                    info += 1;
+                }
+            }
+        }
+        assert_eq!(info, 2 + data.hours.len() + data.days.len());
+        Ok(())
+    }
+}
