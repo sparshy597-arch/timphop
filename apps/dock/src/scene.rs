@@ -1654,3 +1654,128 @@ impl Scene {
                     } else {
                         1.0
                     },
+                    snap,
+                )?;
+            }
+            if let Some(Some(indicator)) = self.indicators.get(index) {
+                indicator.SetIsVisible(dragged.is_none())?;
+                indicator.SetOffset(v3(fit(dot.x), fit(dot.y)))?;
+            }
+            if let Some(Some(label)) = self.labels.get(index) {
+                let shown = hovered == Some(index) && drag.is_none();
+                label.visual.SetIsVisible(shown)?;
+                if shown {
+                    self.place_label(
+                        label,
+                        Rect {
+                            x,
+                            y,
+                            width,
+                            height,
+                        },
+                    )?;
+                }
+            }
+            if let (Some(label), Some(drag)) = (&self.remove_label, dragged) {
+                label.visual.SetIsVisible(drag.removing)?;
+                if drag.removing {
+                    self.place_label(
+                        label,
+                        Rect {
+                            x,
+                            y,
+                            width,
+                            height,
+                        },
+                    )?;
+                }
+            }
+        }
+        if drag.is_none()
+            && let Some(label) = &self.remove_label
+        {
+            label.visual.SetIsVisible(false)?;
+        }
+        Ok(())
+    }
+
+    /// Brings the dragged slot above the others, once per drag (the scene
+    /// is rebuilt whenever the order changes).
+    fn raise(&self, index: Option<usize>) -> Result<()> {
+        if index.is_none() || self.raised.get() == index {
+            return Ok(());
+        }
+        if let Some(visual) = index.and_then(|index| self.slots.get(index)) {
+            let children = self.content.Children()?;
+            children.Remove(visual)?;
+            children.InsertAtTop(visual)?;
+            if let Some(Some(badge)) = index.and_then(|index| self.badges.get(index)) {
+                children.Remove(badge)?;
+                children.InsertAtTop(badge)?;
+            }
+            if let Some(Some(badge)) = index.and_then(|index| self.attention.get(index)) {
+                children.Remove(&badge.visual)?;
+                children.InsertAtTop(&badge.visual)?;
+            }
+            if let Some(Some((_, overlay))) = index.and_then(|index| self.overlays.get(index)) {
+                children.Remove(overlay)?;
+                children.InsertAtTop(overlay)?;
+            }
+            if let Some(Some((_, count, _))) = index.and_then(|index| self.counts.get(index)) {
+                children.Remove(count)?;
+                children.InsertAtTop(count)?;
+            }
+            if let Some(Some(bar)) = index.and_then(|index| self.progress.get(index)) {
+                children.Remove(&bar.visual)?;
+                children.InsertAtTop(&bar.visual)?;
+            }
+        }
+        self.raised.set(index);
+        Ok(())
+    }
+
+    /// Frames `target` (its rectangle and how far it is lifted), or hides
+    /// the frame.
+    fn place_merge(&self, target: Option<(Rect, f32)>) -> Result<()> {
+        let Some((rect, lift)) = target else {
+            self.merge.SetIsVisible(false)?;
+            return Ok(());
+        };
+        let rect = self.frame.rect(Rect {
+            y: rect.y - lift,
+            ..rect
+        });
+        let pad = (rect.width * 0.1).round();
+        let size = v2(rect.width + 2.0 * pad, rect.height + 2.0 * pad);
+        self.merge.SetOffset(v3(rect.x - pad, rect.y - pad))?;
+        self.merge.SetSize(size)?;
+        self.merge_geometry
+            .SetSize(v2(size.X - self.merge_stroke, size.Y - self.merge_stroke))?;
+        let radius = size.X * 0.26;
+        self.merge_geometry.SetCornerRadius(v2(radius, radius))?;
+        self.merge.SetIsVisible(true)?;
+        Ok(())
+    }
+
+    /// Beside the icon, on the side away from the screen edge: above it on
+    /// a bottom dock, to its right on a left dock, to its left on a right one.
+    fn place_label(&self, label: &Label, icon: Rect) -> Result<()> {
+        let Rect {
+            x,
+            y,
+            width,
+            height,
+        } = icon;
+        let middle = y + (height - label.height) / 2.0;
+        let (left, top) = match self.frame.edge {
+            DockEdge::Bottom => (
+                x + (width - label.width) / 2.0,
+                y - self.label_gap - label.height,
+            ),
+            DockEdge::Left => (x + width + self.label_gap, middle),
+            DockEdge::Right => (x - self.label_gap - label.width, middle),
+        };
+        label.visual.SetOffset(v3(left.round(), top.round()))?;
+        Ok(())
+    }
+}
