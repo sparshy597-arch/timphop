@@ -370,3 +370,412 @@ impl Sources {
                 let compx = protocol::profile_path(&response.path)
                     .is_some_and(|profile| profile.model == Model::Compx);
                 entry.devices = readings
+                    .into_iter()
+                    .map(|reading| Held {                    .into_iter()
+                    .map(|reading| Held {
+                        slot: reading.slot,
+                        seen: now,
+                        device: Device {
+                            id: if reading.slot == 0 {
+                                entry.id.clone()
+                            } else {
+                                format!("{}/{}", entry.id, reading.slot)
+                            },
+                            name: if compx {
+                                "Compx 2.4 GHz mouse".into()
+                            } else if reading.kind == Kind::Mouse {
+                                "Logitech HID++".into()
+                            } else {
+                                "Wireless headset".into()
+                            },
+                            kind: reading.kind,
+                            percent: reading.percent,
+                            conflicting: false,
+                            active_audio: false,
+                        },
+                    })
+                    .collect();
+            }
+            Err(error) => {
+                entry.failures = entry.failures.saturating_add(1);
+                // At most 1, 2, 4, ... 128 consecutive failures are logged.
+                if entry.failures.is_power_of_two() {
+                    let model = protocol::profile_path(&response.path)
+                        .map(|profile| format!(" {:04X}:{:04X}", profile.vendor, profile.product))
+                        .unwrap_or_default();
+                    diagnostic = Some(format!(
+                        "USB accessory{model} query failed (attempt {}): {error:#}",
+                        entry.failures
+                    ));
+                }
+            }
+        }
+        // Receiver slots may sleep. Direct headsets retain a reading only after
+        // transport failure, never after an explicit disconnected response.
+        for held in previous {
+            let grace = if held.slot != 0 {
+                RECEIVER_GRACE
+            } else {
+                TRANSPORT_GRACE
+            };
+            if (held.slot != 0 || failed)
+                && now.saturating_duration_since(held.seen) < grace
+                && !entry.devices.iter().any(|fresh| fresh.slot == held.slot)
+            {
+                entry.devices.push(held);
+            }
+        }
+        entry.next = now + retry_delay(entry.failures);
+        diagnostic
+    }
+    pub fn devices(&self) -> impl Iterator<Item = &Device> {
+        self.entries
+            .values()
+            .flat_map(|entry| entry.devices.iter().map(|held| &held.device))
+    }
+}
+fn retry_delay(failures: u8) -> Duration {
+    if failures == 0 {
+        INTERVAL
+    } else {
+        Duration::from_secs((60u64 << failures.min(4)).min(900))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn usb_ipc_preserves_failure_reasons_and_validates_successful_readings() -> Result<()> {
+        let paths = [r"\\?\hid#vid_046d&pid_c53f&mi_02#instance".into()];
+        let encode =
+            |result: std::result::Result<Vec<Reading>, String>| serde_json::to_vec(&result);
+        let failure = encode(Err("HID++ ping: read timed out".into()))?;
+        let error = decode_response(&failure, &paths)
+            .err()
+            .context("failure decoded as success")?;
+        assert!(error.to_string().contains("HID++ ping: read timed out"));
+        assert!(decode_response(&encode(Ok(Vec::new()))?, &paths)?.is_empty());
+        let reading = Reading {
+            slot: 1,
+            kind: Kind::Mouse,
+            percent: Some(90),
+        };
+        assert_eq!(
+            decode_response(&encode(Ok(vec![reading.clone()]))?, &paths)?,
+            vec![reading.clone()]
+        );
+        assert!(
+            decode_response(&encode(Ok(vec![reading.clone(), reading.clone()]))?, &paths).is_err()
+        );
+        assert!(
+            decode_response(
+                &encode(Ok(vec![Reading {
+                    percent: Some(101),
+                    ..reading
+                }]))?,
+                &paths
+            )
+            .is_err()
+        );
+        assert!(decode_response(br#"[{"slot":1,"kind":"mouse","percent":90}]"#, &paths).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn headset_errors_expire_without_extra_queries_but_disconnect_clears_immediately() {
+        let path = r"\\?\hid#vid_1038&pid_22a1&mi_03#instance";
+        let mut sources = Sources::default();
+        sources.add(path.into(), "headset".into());
+        let generation = sources.entries[path].generation;
+        let done = |result| Completed {
+            path: path.into(),
+            generation,
+            result,
+        };
+        let reading = Reading {
+            slot: 0,
+            kind: Kind::Headset,
+            percent: Some(65),
+        };
+        assert!(sources.complete(done(Ok(vec![reading.clone()]))).is_none());
+        let first = sources.complete(done(Err(anyhow::anyhow!("read timed out"))));
+        assert!(first.is_some_and(|message| message.contains("read timed out")));
+        assert_eq!(sources.devices().next().and_then(|d| d.percent), Some(65));
+        if let Some(entry) = sources.entries.get_mut(path) {
+            entry.devices[0].seen -= TRANSPORT_GRACE;
+        }
+        let next = sources.deadline();
+        assert!(sources.expire());
+        assert_eq!(sources.devices().count(), 0);
+        assert_eq!(
+            sources.deadline(),
+            next,
+            "expiry must not request a new query"
+        );
+        assert!(sources.complete(done(Ok(vec![reading]))).is_some());
+        assert!(sources.complete(done(Ok(Vec::new()))).is_none());
+        assert_eq!(sources.devices().count(), 0);
+    }
+
+    #[test]
+    fn watcher_recovery_rejects_old_results_and_keeps_one_probe_in_flight() {
+        let path = r"\\?\hid#vid_046d&pid_c53f&mi_02#instance";
+        let mut sources = Sources::default();
+        sources.add(path.into(), "g305".into());
+        let generation = sources.entries[path].generation;
+        sources.in_flight = Some((path.into(), generation));
+        sources.clear();
+        sources.add(path.into(), "g305".into());
+        assert!(sources.in_flight.is_some());
+        assert!(sources.deadline().is_none());
+        let _ = sources.complete(Completed {
+            path: path.into(),
+            generation,
+            result: Ok(vec![Reading {
+                slot: 1,
+                kind: Kind::Mouse,
+                percent: Some(90),
+            }]),
+        });
+        assert!(sources.in_flight.is_none());
+        assert!(sources.deadline().is_some());
+        assert_eq!(sources.devices().count(), 0);
+    }
+
+    #[test]
+    fn changing_receiver_collection_keeps_the_reading_and_query_deadline() {
+        let short = r"\\?\hid#vid_046d&pid_c53f&mi_02&col01#7&12345678&0&0000#{hid-guid}";
+        let long = r"\\?\hid#vid_046d&pid_c53f&mi_02&col02#7&12345678&0&0001#{hid-guid}";
+        let mut sources = Sources::default();
+        sources.add(short.into(), "g305".into());
+        let key = protocol::receiver_key(short).unwrap_or_default();
+        let generation = sources.entries[&key].generation;
+        let _ = sources.complete(Completed {
+            path: key,
+            generation,
+            result: Ok(vec![Reading {
+                slot: 1,
+                kind: Kind::Mouse,
+                percent: Some(90),
+            }]),
+        });
+        let next = sources.deadline();
+        sources.add(long.into(), "g305".into());
+        assert_eq!(sources.deadline(), next);
+        assert_eq!(
+            sources.devices().next().and_then(|device| device.percent),
+            Some(90)
+        );
+        sources.remove(short);
+        assert_eq!(sources.deadline(), next);
+        assert_eq!(sources.devices().count(), 1);
+        sources.remove(long);
+        assert_eq!(sources.devices().count(), 0);
+    }
+
+    #[test]
+    fn diagnostics_are_throttled_and_recovery_is_logged_once() {
+        let path = r"\\?\hid#vid_046d&pid_c53f&mi_02#instance";
+        let mut sources = Sources::default();
+        sources.add(path.into(), "g305".into());
+        let generation = sources.entries[path].generation;
+        let done = |result| Completed {
+            path: path.into(),
+            generation,
+            result,
+        };
+        for attempt in 1u8..=12 {
+            assert_eq!(
+                sources
+                    .complete(done(Err(anyhow::anyhow!("timeout"))))
+                    .is_some(),
+                attempt.is_power_of_two()
+            );
+        }
+        assert!(
+            sources
+                .complete(done(Ok(Vec::new())))
+                .is_some_and(|text| text.contains("recovered"))
+        );
+        assert!(sources.complete(done(Ok(Vec::new()))).is_none());
+    }
+
+    #[test]
+    fn receiver_collections_are_polled_once_and_hotplug_invalidates_partial_queries() {
+        let short = r"\\?\hid#vid_046d&pid_c53f&mi_02&col01#7&12345678&0&0000#{hid-guid}";
+        let long = r"\\?\hid#vid_046d&pid_c53f&mi_02&col02#7&12345678&0&0001#{hid-guid}";
+        let mut sources = Sources::default();
+        sources.add(short.into(), "g305-a".into());
+        let key = protocol::receiver_key(short).unwrap_or_default();
+        let old_generation = sources.entries[&key].generation;
+        sources.add(long.into(), "g305-a".into());
+        assert_eq!(sources.entries.len(), 1);
+        assert_eq!(sources.entries[&key].paths.len(), 2);
+        sources.complete(Completed {
+            path: key.clone(),
+            generation: old_generation,
+            result: Ok(vec![Reading {
+                slot: 1,
+                kind: Kind::Mouse,
+                percent: Some(90),
+            }]),
+        });
+        assert_eq!(sources.devices().count(), 0);
+        let generation = sources.entries[&key].generation;
+        sources.complete(Completed {
+            path: key.clone(),
+            generation,
+            result: Ok(vec![Reading {
+                slot: 1,
+                kind: Kind::Mouse,
+                percent: Some(90),
+            }]),
+        });
+        assert_eq!(sources.devices().count(), 1);
+        let deadline = sources.deadline();
+        sources.add(short.to_ascii_uppercase(), "g305-a".into());
+        assert_eq!(sources.deadline(), deadline);
+        sources.add(long.replace("12345678", "87654321"), "g305-b".into());
+        assert_eq!(sources.entries.len(), 2);
+        sources.remove(short);
+        assert_eq!(sources.entries[&key].devices.len(), 1);
+        assert_eq!(sources.entries[&key].paths.len(), 1);
+        sources.remove(&long.to_ascii_uppercase());
+        assert!(!sources.entries.contains_key(&key));
+        assert_eq!(sources.entries.len(), 1);
+    }
+    #[test]
+    fn hotplug_noise_does_not_override_rate_limits_and_removal_clears_readings() {
+        let path = r"\\?\hid#vid_1038&pid_22a1&mi_03#instance";
+        let mut sources = Sources::default();
+        assert!(sources.deadline().is_none() && sources.pool.is_none());
+        sources.add(path.into(), "headset".into());
+        let generation = sources.entries[path].generation;
+        sources.complete(Completed {
+            path: path.into(),
+            generation,
+            result: Ok(vec![Reading {
+                slot: 0,
+                kind: Kind::Headset,
+                percent: Some(0),
+            }]),
+        });
+        let next = sources.deadline();
+        sources.add(path.into(), "headset".into());
+        assert_eq!(sources.deadline(), next);
+        assert_eq!(
+            sources.devices().next().and_then(|device| device.percent),
+            Some(0)
+        );
+        sources.complete(Completed {
+            path: path.into(),
+            generation,
+            result: Err(anyhow::anyhow!("timeout")),
+        });
+        assert_eq!(sources.devices().count(), 1);
+        sources.remove(path);
+        assert_eq!(sources.devices().count(), 0);
+        assert!(sources.deadline().is_none());
+    }
+
+    #[test]
+    fn a_sleeping_receiver_device_keeps_its_last_reading_for_a_while() {
+        let path = r"\\?\hid#vid_046d&pid_c53f&mi_02&col02#7&12345678&0&0001#{hid-guid}";
+        let mut sources = Sources::default();
+        sources.add(path.into(), "g305".into());
+        let key = protocol::receiver_key(path).unwrap_or_default();
+        let generation = sources.entries[&key].generation;
+        let mouse = Reading {
+            slot: 1,
+            kind: Kind::Mouse,
+            percent: Some(90),
+        };
+        let done = |result| Completed {
+            path: key.clone(),
+            generation,
+            result,
+        };
+        sources.complete(done(Ok(vec![mouse.clone()])));
+        // Asleep: the receiver answers, the mouse does not.
+        sources.complete(done(Ok(Vec::new())));
+        assert_eq!(sources.devices().next().and_then(|d| d.percent), Some(90));
+        // A failed query does not drop it either.
+        sources.complete(done(Err(anyhow::anyhow!("timeout"))));
+        assert_eq!(sources.devices().count(), 1);
+        // A fresh reading replaces it, never duplicates it.
+        sources.complete(done(Ok(vec![Reading {
+            percent: Some(85),
+            ..mouse
+        }])));
+        assert_eq!(sources.devices().count(), 1);
+        assert_eq!(sources.devices().next().and_then(|d| d.percent), Some(85));
+        // Past the grace period it is gone.
+        if let Some(entry) = sources.entries.get_mut(&key) {
+            for held in &mut entry.devices {
+                held.seen = Instant::now()
+                    .checked_sub(RECEIVER_GRACE + Duration::from_secs(1))
+                    .unwrap_or(held.seen);
+            }
+        }
+        sources.complete(done(Ok(Vec::new())));
+        assert_eq!(sources.devices().count(), 0);
+    }
+
+    #[test]
+    #[ignore = "Native fixture, run only as the child of the deadline test"]
+    fn stalled_usb_fixture() {
+        thread::sleep(Duration::from_secs(30));
+    }
+
+    #[test]
+    #[ignore = "Starts and terminates its own stalled test child; no hardware access"]
+    fn usb_process_deadline_terminates_a_stalled_provider() -> Result<()> {
+        let job = WorkerJob::new()?;
+        let mut child = Command::new(std::env::current_exe()?)
+            .args([
+                "accessories::usb::tests::stalled_usb_fixture",
+                "--exact",
+                "--ignored",
+            ])
+            .creation_flags(0x0800_0000)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()?;
+        let handle = HANDLE(child.as_raw_handle());
+        unsafe {
+            AssignProcessToJobObject(job.0, handle)?;
+        }
+        let start = Instant::now();
+        assert!(query_child(&mut child, &["fixture".into()], 100).is_err());
+        drop(job);
+        assert_eq!(unsafe { WaitForSingleObject(handle, 1000) }, WAIT_OBJECT_0);
+        assert!(start.elapsed() < Duration::from_secs(2));
+        Ok(())
+    }
+
+    #[test]
+    fn unplug_replug_rejects_late_results_and_backoff_is_bounded() {
+        let path = r"\\?\hid#vid_046d&pid_c52b&mi_02#instance";
+        let mut sources = Sources::default();
+        sources.add(path.into(), "receiver-a".into());
+        let generation = sources.entries[path].generation;
+        sources.remove(path);
+        sources.add(path.into(), "receiver-a".into());
+        sources.complete(Completed {
+            path: path.into(),
+            generation,
+            result: Ok(vec![Reading {
+                slot: 1,
+                kind: Kind::Mouse,
+                percent: Some(50),
+            }]),
+        });
+        assert_eq!(sources.devices().count(), 0);
+        assert_eq!(retry_delay(0), Duration::from_secs(60));
+        assert!(retry_delay(1) >= Duration::from_secs(60));
+        assert_eq!(retry_delay(255), Duration::from_secs(900));
+    }
+}
