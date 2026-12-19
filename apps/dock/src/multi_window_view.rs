@@ -817,3 +817,644 @@ impl MultiWindowView {
             )
         };
         if page != self.page {
+            self.page = page;
+            self.pressed = None;
+            self.rebuild(gfx)?;
+            self.update()?;
+        }
+        Ok(())
+    }
+}
+
+impl Drop for MultiWindowView {
+    fn drop(&mut self) {
+        self.clear_peek();
+        // Release DWM relationships and composition target before the HWND.
+        self.thumbnails.sync(&[]);
+        self.target = None;
+        unsafe {
+            let _ = KillTimer(Some(self.hwnd), TIMER);
+            let _ = DestroyWindow(self.hwnd);
+        }
+    }
+}
+
+unsafe extern "system" fn multi_window_view_proc(
+    hwnd: HWND,
+    msg: u32,
+    w: WPARAM,
+    l: LPARAM,
+) -> LRESULT {
+    match msg {
+        WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
+        WM_TIMER if w.0 == TIMER => app::multi_window_view_tick(),
+        WM_LBUTTONDOWN => app::multi_window_view_press(),
+        WM_LBUTTONUP => app::multi_window_view_release(),
+        WM_MBUTTONUP => app::multi_window_view_middle_click(),
+        WM_RBUTTONUP => app::multi_window_view_dismiss(),
+        WM_MOUSEWHEEL => app::multi_window_view_scroll(((w.0 >> 16) as i16) > 0),
+        _ => return unsafe { DefWindowProcW(hwnd, msg, w, l) },
+    }
+    LRESULT(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn thumbnail_starts_below_close_button_when_enabled() {
+        for scale in [0.75, 1.0, 1.1, 1.25, 1.5, 2.0] {
+            let close = timphop_core::preview::close_button_bounds(
+                timphop_core::layout::Rect {
+                    x: 0.0,
+                    y: 0.0,
+                    width: CARD_WIDTH,
+                    height: CARD_HEIGHT,
+                },
+                scale,
+            );
+            assert!(
+                thumbnail_top_inset(scale)
+                    >= close.visual.y + close.visual.height + CLOSE_BUTTON_GAP * scale
+            );
+        }
+    }
+
+    #[test]
+    fn compact_picker_uses_one_header_row_and_keeps_cards_aligned() {
+        let screen = RECT {
+            left: 0,
+            top: 0,
+            right: 482,
+            bottom: 800,
+        };
+        let anchor = RECT {
+            left: 200,
+            top: 700,
+            right: 248,
+            bottom: 748,
+        };
+        // Exactly enough width for two cards plus one gap and screen margins.
+        let row = MultiWindowLayout::new(screen, anchor, DockEdge::Bottom, 1.0, 2);
+        assert_eq!(row.per_page, 2);
+        assert_eq!(row.cards[0].top, row.cards[1].top);
+        assert_eq!(row.bounds.bottom - row.bounds.top, 164);
+        assert_eq!(row.bounds.right - row.bounds.left, 450);
+        assert!(thumbnail_top_inset(1.0) >= CAPTION_HEIGHT);
+        for scale in [0.75, 1.0, 1.25, 1.5, 2.0] {
+            let single = MultiWindowLayout::new(
+                RECT {
+                    right: 1920,
+                    ..screen
+                },
+                anchor,
+                DockEdge::Bottom,
+                scale,
+                1,
+            );
+            assert_eq!(
+                single.bounds.bottom - single.bounds.top,
+                ((CARD_HEIGHT + 2.0 * PADDING) * scale).ceil() as i32
+            );
+            let close = timphop_core::preview::close_button_bounds(
+                timphop_core::layout::Rect {
+                    x: 0.0,
+                    y: 0.0,
+                    width: CARD_WIDTH * scale,
+                    height: CARD_HEIGHT * scale,
+                },
+                scale,
+            );
+            assert!(close.hit.y + close.hit.height < thumbnail_top_inset(scale));
+        }
+    }
+
+    #[test]
+    #[ignore = "requires an interactive Windows desktop and DWM"]
+    fn native_multi_window_view_should_page_select_without_focus_and_release_its_window()
+    -> Result<()> {
+        use windows::Win32::{
+            System::WinRT::{
+                CreateDispatcherQueueController, DQTAT_COM_STA, DQTYPE_THREAD_CURRENT,
+                DispatcherQueueOptions,
+            },
+            UI::WindowsAndMessaging::{
+                GetForegroundWindow, IsWindow, IsWindowVisible, SW_SHOWNOACTIVATE, ShowWindow,
+                WS_OVERLAPPEDWINDOW,
+            },
+        };
+        struct Source(HWND);
+        impl Drop for Source {
+            fn drop(&mut self) {
+                unsafe {
+                    let _ = DestroyWindow(self.0);
+                }
+            }
+        }
+        // These blank windows belong to the test; no existing user window is
+        // activated, moved, closed or used as a preview source.
+        let _queue = unsafe {
+            CreateDispatcherQueueController(DispatcherQueueOptions {
+                dwSize: size_of::<DispatcherQueueOptions>() as u32,
+                threadType: DQTYPE_THREAD_CURRENT,
+                apartmentType: DQTAT_COM_STA,
+            })?
+        };
+        let foreground = unsafe { GetForegroundWindow() };
+        let mut sources = Vec::new();
+        for _ in 0..6 {
+            let hwnd = unsafe {
+                CreateWindowExW(
+                    WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+                    w!("STATIC"),
+                    w!("Muelle preview test"),
+                    WS_OVERLAPPEDWINDOW,
+                    -32000,
+                    -32000,
+                    300,
+                    180,
+                    None,
+                    None,
+                    None,
+                    None,
+                )?
+            };
+            let source = Source(hwnd);
+            unsafe {
+                let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+            }
+            sources.push(source);
+        }
+        let windows: Vec<_> = sources.iter().map(|source| source.0.0 as isize).collect();
+        let gfx = Gfx::new()?;
+        // Four independent top-level sources expose four direct targets,
+        // without having to cycle through the application's windows.
+        let mut four = MultiWindowView::show(
+            &gfx,
+            "sessions".into(),
+            windows[..4].to_vec(),
+            &Anchor {
+                icon: RECT {
+                    left: -32000,
+                    top: -31000,
+                    right: -31940,
+                    bottom: -30940,
+                },
+                screen: RECT {
+                    left: -33000,
+                    top: -33000,
+                    right: -30000,
+                    bottom: -30000,
+                },
+                edge: DockEdge::Bottom,
+            },
+            1.0,
+            Theme::new(crate::appearance::current()),
+        )?;
+        four.animated = false;
+        assert_eq!(four.layout.cards.len(), 4);
+        let now = Instant::now();
+        for (i, &hwnd) in windows[..4].iter().enumerate() {
+            let rect = four.layout.cards[i];
+            let point = POINT {
+                x: (rect.left + rect.right) / 2,
+                y: (rect.top + rect.bottom) / 2,
+            };
+            let screen_point = POINT {
+                x: point.x + four.layout.bounds.left,
+                y: point.y + four.layout.bounds.top,
+            };
+            assert!(four.tick_at(
+                screen_point,
+                four.foreground,
+                false,
+                false,
+                now + Duration::from_secs(i as u64 * 10)
+            )?);
+            four.press_at(point);
+            assert_eq!(
+                four.release_at(point),
+                Some(MultiWindowAction::Activate(hwnd))
+            );
+        }
+        let first = four.layout.cards[0];
+        let point = POINT {
+            x: (first.left + first.right) / 2,
+            y: (first.top + first.bottom) / 2,
+        };
+        four.press_at(point);
+        four.sync_windows(&gfx, windows[1..4].to_vec())?;
+        assert_eq!(
+            four.release_at(point),
+            None,
+            "a changed list cancels the old press instead of selecting another session"
+        );
+        drop(four);
+        let themes = crate::appearance::Material::ALL
+            .into_iter()
+            .flat_map(|material| {
+                [false, true].into_iter().flat_map(move |light| {
+                    crate::appearance::Glass::ALL.into_iter().map(move |glass| {
+                        Theme::new(crate::appearance::Look {
+                            material,
+                            light,
+                            glass,
+                        })
+                    })
+                })
+            });
+        for theme in themes {
+            let mut view = MultiWindowView::show(
+                &gfx,
+                "test".into(),
+                windows.clone(),
+                &Anchor {
+                    icon: RECT {
+                        left: -31720,
+                        top: -31400,
+                        right: -31660,
+                        bottom: -31330,
+                    },
+                    screen: RECT {
+                        left: -32000,
+                        top: -32000,
+                        right: -31360,
+                        bottom: -31280,
+                    },
+                    edge: DockEdge::Bottom,
+                },
+                1.0,
+                theme,
+            )?;
+            view.animated = false;
+            view.update_at(POINT { x: -1, y: -1 })?;
+            for card in &view.cards {
+                assert_eq!(card.close_btn.Opacity()?, 0.0);
+            }
+            let first = view.layout.cards[0];
+            view.update_at(POINT {
+                x: (first.left + first.right) / 2,
+                y: (first.top + first.bottom) / 2,
+            })?;
+            for (index, card) in view.cards.iter().enumerate() {
+                assert_eq!(
+                    card.close_btn.Opacity()?,
+                    if index == 0 { 1.0 } else { 0.0 }
+                );
+            }
+            let bounds = view.layout.bounds;
+            let source = view.anchor;
+            let diagonal = POINT {
+                x: ((source.left + source.right) / 2 + bounds.left + 18) / 2,
+                y: (source.top + bounds.bottom) / 2,
+            };
+            assert!(
+                diagonal.x < source.left,
+                "exercise a diagonal outside the old icon-width bridge"
+            );
+            let now = Instant::now();
+            assert!(view.tick_at(diagonal, view.foreground, false, false, now)?);
+            assert!(
+                view.tick_at(
+                    diagonal,
+                    view.foreground,
+                    false,
+                    false,
+                    now + LEAVE_DELAY + Duration::from_secs(1)
+                )?,
+                "moving slowly to another card must not close the picker"
+            );
+            let outside = POINT {
+                x: bounds.right + 100,
+                y: bounds.bottom + 100,
+            };
+            let later = now + Duration::from_secs(2);
+            assert!(view.tick_at(outside, view.foreground, false, false, later)?);
+            assert!(!view.tick_at(outside, view.foreground, false, false, later + LEAVE_DELAY)?);
+            assert!(view.tick_at(diagonal, view.foreground, false, false, later + LEAVE_DELAY)?);
+            assert!(!view.tick_at(diagonal, view.foreground, true, false, later + LEAVE_DELAY)?);
+            assert!(!view.tick_at(outside, view.foreground, false, true, later + LEAVE_DELAY)?);
+            for (&source, rect) in windows.iter().zip(&view.layout.cards) {
+                let image = view
+                    .thumbnails
+                    .placed_bounds(source)
+                    .ok_or_else(|| anyhow::anyhow!("DWM did not place the preview"))?;
+                assert_eq!(
+                    image.bottom,
+                    (rect.top as f32 + (CARD_HEIGHT - PREVIEW_INSET) * view.scale).round() as i32,
+                    "each preview uses the body below the title row"
+                );
+                assert!(
+                    image.top >= (rect.top as f32 + thumbnail_top_inset(view.scale)).round() as i32,
+                    "the DWM thumbnail must leave room for the close button"
+                );
+            }
+            let hwnd = view.hwnd;
+            assert!(unsafe { IsWindowVisible(hwnd) }.as_bool());
+            assert_eq!(
+                unsafe { GetForegroundWindow() },
+                foreground,
+                "hover must not steal focus"
+            );
+            view.scroll(&gfx, false)?;
+            let rect = view.layout.cards[0];
+            let point = POINT {
+                x: (rect.left + rect.right) / 2,
+                y: (rect.top + rect.bottom) / 2,
+            };
+            view.press_at(point);
+            assert_eq!(
+                view.release_at(point),
+                Some(MultiWindowAction::Activate(windows[view.layout.per_page]))
+            );
+            view.press_at(point);
+            assert_eq!(
+                view.release_at(POINT { x: 0, y: 0 }),
+                None,
+                "dragging off a card must cancel"
+            );
+            view.scroll(&gfx, true)?;
+            view.press_at(point);
+            assert_eq!(
+                view.release_at(point),
+                Some(MultiWindowAction::Activate(windows[0]))
+            );
+            let original_screen = view.layout.screen;
+            let per_page = view.layout.per_page;
+            let first = view.layout.cards[0];
+            let close = timphop_core::preview::close_button_bounds(
+                timphop_core::layout::Rect {
+                    x: first.left as f32,
+                    y: first.top as f32,
+                    width: (first.right - first.left) as f32,
+                    height: (first.bottom - first.top) as f32,
+                },
+                view.scale,
+            );
+            let close_point = POINT {
+                x: (close.hit.x + close.hit.width / 2.0) as i32,
+                y: (close.hit.y + close.hit.height / 2.0) as i32,
+            };
+            view.press_at(close_point);
+            assert_eq!(
+                view.release_at(close_point),
+                Some(MultiWindowAction::Close(windows[0]))
+            );
+            view.press_at(close_point);
+            view.scroll(&gfx, false)?;
+            assert_eq!(
+                view.release_at(close_point),
+                None,
+                "paging cancels a held close button"
+            );
+            view.scroll(&gfx, true)?;
+            assert!(view.remove_window(&gfx, windows[0])?);
+            assert_eq!(view.layout.screen, original_screen);
+            assert_eq!(
+                view.layout.per_page, per_page,
+                "closing does not use the old popup as its monitor"
+            );
+            drop(view);
+            assert!(
+                !unsafe { IsWindow(Some(hwnd)) }.as_bool(),
+                "popup must release its HWND"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn multi_window_view_should_stay_on_screen_at_both_edges_and_high_dpi() {
+        for scale in [1.0, 1.5, 2.0] {
+            for left in [-1920, -960, -60] {
+                let screen = RECT {
+                    left: -1920,
+                    top: -200,
+                    right: 0,
+                    bottom: 1080,
+                };
+                let anchor = RECT {
+                    left,
+                    top: 950,
+                    right: left + 60,
+                    bottom: 1020,
+                };
+                let layout = MultiWindowLayout::new(screen, anchor, DockEdge::Bottom, scale, 12);
+                assert!(layout.bounds.left >= screen.left && layout.bounds.right <= screen.right);
+                for rect in &layout.cards {
+                    assert!(
+                        rect.left >= 0 && rect.right <= layout.bounds.right - layout.bounds.left
+                    );
+                    assert!(
+                        rect.top >= 0 && rect.bottom <= layout.bounds.bottom - layout.bounds.top
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn beside_a_side_dock_the_previews_open_inward_and_keep_a_bridge() {
+        let screen = RECT {
+            left: 0,
+            top: 0,
+            right: 1920,
+            bottom: 1080,
+        };
+        for (edge, anchor) in [
+            (
+                DockEdge::Left,
+                RECT {
+                    left: 14,
+                    top: 480,
+                    right: 74,
+                    bottom: 540,
+                },
+            ),
+            (
+                DockEdge::Right,
+                RECT {
+                    left: 1846,
+                    top: 480,
+                    right: 1906,
+                    bottom: 540,
+                },
+            ),
+        ] {
+            let layout = MultiWindowLayout::new(screen, anchor, edge, 1.25, 7);
+            let bounds = layout.bounds;
+            assert!(bounds.left >= screen.left && bounds.right <= screen.right);
+            assert!(bounds.top >= screen.top && bounds.bottom <= screen.bottom);
+            let gap_x = if edge == DockEdge::Left {
+                assert!(bounds.left >= anchor.right);
+                (anchor.right + bounds.left) / 2
+            } else {
+                assert!(bounds.right <= anchor.left);
+                (bounds.right + anchor.left) / 2
+            };
+            assert!(layout.keeps_open(anchor, POINT { x: gap_x, y: 510 }));
+            assert!(!layout.keeps_open(anchor, POINT { x: gap_x, y: 40 }));
+        }
+    }
+
+    #[test]
+    fn diagonal_paths_reach_each_preview_without_leaving_the_handoff_area() {
+        for scale in [1.0, 1.25, 2.0] {
+            for origin in [0, -1920] {
+                let screen = RECT {
+                    left: origin,
+                    top: -200,
+                    right: origin + 1920,
+                    bottom: 1080,
+                };
+                for (edge, anchor) in [
+                    (
+                        DockEdge::Bottom,
+                        RECT {
+                            left: origin + 160,
+                            top: 950,
+                            right: origin + 240,
+                            bottom: 1030,
+                        },
+                    ),
+                    (
+                        DockEdge::Left,
+                        RECT {
+                            left: origin + 14,
+                            top: 480,
+                            right: origin + 94,
+                            bottom: 560,
+                        },
+                    ),
+                    (
+                        DockEdge::Right,
+                        RECT {
+                            left: origin + 1826,
+                            top: 480,
+                            right: origin + 1906,
+                            bottom: 560,
+                        },
+                    ),
+                ] {
+                    let layout = MultiWindowLayout::new(screen, anchor, edge, scale, 3);
+                    let b = layout.bounds;
+                    for fraction in [0.1, 0.5, 0.9] {
+                        let (source, target) = match edge {
+                            DockEdge::Bottom => (
+                                POINT {
+                                    x: (anchor.left + anchor.right) / 2,
+                                    y: anchor.top,
+                                },
+                                POINT {
+                                    x: b.left + ((b.right - b.left) as f32 * fraction) as i32,
+                                    y: b.bottom - 1,
+                                },
+                            ),
+                            DockEdge::Left => (
+                                POINT {
+                                    x: anchor.right - 1,
+                                    y: (anchor.top + anchor.bottom) / 2,
+                                },
+                                POINT {
+                                    x: b.left + 1,
+                                    y: b.top + ((b.bottom - b.top) as f32 * fraction) as i32,
+                                },
+                            ),
+                            DockEdge::Right => (
+                                POINT {
+                                    x: anchor.left,
+                                    y: (anchor.top + anchor.bottom) / 2,
+                                },
+                                POINT {
+                                    x: b.right - 1,
+                                    y: b.top + ((b.bottom - b.top) as f32 * fraction) as i32,
+                                },
+                            ),
+                        };
+                        for step in 0..=10 {
+                            let t = step as f32 / 10.0;
+                            let point = POINT {
+                                x: (source.x as f32 + (target.x - source.x) as f32 * t).round()
+                                    as i32,
+                                y: (source.y as f32 + (target.y - source.y) as f32 * t).round()
+                                    as i32,
+                            };
+                            assert!(
+                                layout.keeps_open(anchor, point),
+                                "edge={edge:?} scale={scale} target={fraction} step={step} point={point:?}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn pointer_should_cross_gap_from_icon_without_dismissing() {
+        let anchor = RECT {
+            left: 900,
+            top: 950,
+            right: 960,
+            bottom: 1020,
+        };
+        let layout = MultiWindowLayout::new(
+            RECT {
+                left: 0,
+                top: 0,
+                right: 1920,
+                bottom: 1080,
+            },
+            anchor,
+            DockEdge::Bottom,
+            1.0,
+            2,
+        );
+        assert!(layout.keeps_open(
+            anchor,
+            POINT {
+                x: 930,
+                y: anchor.top - 5
+            }
+        ));
+        assert!(!layout.keeps_open(
+            anchor,
+            POINT {
+                x: 20,
+                y: anchor.top - 5
+            }
+        ));
+    }
+
+    #[test]
+    fn every_visible_card_should_have_a_distinct_click_target() {
+        let layout = MultiWindowLayout::new(
+            RECT {
+                left: 0,
+                top: 0,
+                right: 1366,
+                bottom: 768,
+            },
+            RECT {
+                left: 600,
+                top: 660,
+                right: 660,
+                bottom: 730,
+            },
+            DockEdge::Bottom,
+            1.0,
+            20,
+        );
+        for (index, rect) in layout.cards.iter().enumerate() {
+            assert_eq!(
+                layout.hit(POINT {
+                    x: (rect.left + rect.right) / 2,
+                    y: (rect.top + rect.bottom) / 2
+                }),
+                Some(index)
+            );
+        }
+        assert!(layout.per_page < 20);
+    }
+}
