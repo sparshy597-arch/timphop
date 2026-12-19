@@ -1396,4 +1396,441 @@ impl Script {
                 path: vec![(0.0, centre)],
                 hops: Vec::new(),
                 shake: Some((0.35, 2.0)),
-                faces: vec!
+                faces: vec![(0.0, Face::Neutral), (0.3, Face::Sad)],
+                walking: Vec::new(),
+                emote: Some((Emote::Drop, 0.4, 2.2)),
+            },
+            // Two happy hops under the battery, then a heart.
+            Act::BatteryFull => Self {
+                seconds: 2.6,
+                path: vec![(0.0, centre)],
+                hops: vec![(0.3, 4.0), (0.8, 5.0)],
+                shake: None,
+                faces: vec![(0.0, Face::Happy), (1.25, Face::Love)],
+                walking: Vec::new(),
+                emote: Some((Emote::Heart, 1.3, 2.3)),
+            },
+            // Under the network icon: a small start, sad, a drop.
+            Act::Offline => Self {
+                seconds: 3.0,
+                path: vec![(0.0, centre)],
+                hops: vec![(0.35, 2.0)],
+                shake: None,
+                faces: vec![(0.0, Face::Neutral), (0.7, Face::Sad), (2.3, Face::Neutral)],
+                walking: Vec::new(),
+                emote: Some((Emote::Drop, 0.75, 2.1)),
+            },
+            // Relief: two hops, happy.
+            Act::Online => Self {
+                seconds: 2.4,
+                path: vec![(0.0, centre)],
+                hops: vec![(0.3, 4.0), (0.8, 3.0)],
+                shake: None,
+                faces: vec![(0.0, Face::Happy)],
+                walking: Vec::new(),
+                emote: Some((Emote::Heart, 1.0, 2.0)),
+            },
+            // Walks in from the left, stops in the middle to wave with two
+            // hops and a heart, and walks on out to the right.
+            Act::Greeting => {
+                let middle = width * 0.45 - crab / 2.0;
+                Self {
+                    seconds: 5.0,
+                    path: vec![
+                        (0.0, 0.0),
+                        (1.8, middle),
+                        (3.2, middle),
+                        (5.0, width - crab),
+                    ],
+                    hops: vec![(1.9, 4.0), (2.45, 4.0)],
+                    shake: None,
+                    faces: vec![(0.0, Face::Happy), (1.9, Face::Love), (3.2, Face::Happy)],
+                    walking: vec![(0.0, 1.8), (3.2, 5.0)],
+                    emote: Some((Emote::Heart, 2.0, 3.1)),
+                }
+            }
+            // On the recycle bin: one proud hop and a heart.
+            Act::Tidy => Self {
+                seconds: 2.4,
+                path: vec![(0.0, centre)],
+                hops: vec![(0.3, 5.0)],
+                shake: None,
+                faces: vec![(0.0, Face::Happy), (0.8, Face::Love)],
+                walking: Vec::new(),
+                emote: Some((Emote::Heart, 0.85, 2.0)),
+            },
+            // Three hops, higher each time, in the middle of the dock.
+            Act::Updated => Self {
+                seconds: 3.2,
+                path: vec![(0.0, centre)],
+                hops: vec![(0.3, 5.0), (0.75, 6.0), (1.25, 7.0)],
+                shake: None,
+                faces: vec![(0.0, Face::Happy), (1.8, Face::Love)],
+                walking: Vec::new(),
+                emote: Some((Emote::Heart, 1.8, 2.9)),
+            },
+            // Walks in slowly from the right, yawns and dozes off: a hint
+            // to rest too.
+            Act::Rest => {
+                let rest = width * 0.55 - crab / 2.0;
+                Self {
+                    seconds: 5.0,
+                    path: vec![(0.0, width - crab), (2.4, rest), (5.0, rest)],
+                    hops: Vec::new(),
+                    shake: None,
+                    faces: vec![(0.0, Face::Neutral), (2.5, Face::Sleep)],
+                    walking: vec![(0.0, 2.4)],
+                    emote: Some((Emote::Sleep, 2.7, 4.7)),
+                }
+            }
+            // Shuffles in slowly from the right, stops and falls asleep.
+            Act::Sleepy => {
+                let rest = width * 0.62 - crab / 2.0;
+                Self {
+                    seconds: 5.4,
+                    path: vec![(0.0, width - crab), (2.6, rest), (5.4, rest)],
+                    hops: Vec::new(),
+                    shake: None,
+                    faces: vec![(0.0, Face::Neutral), (2.7, Face::Sleep)],
+                    walking: vec![(0.0, 2.6)],
+                    emote: Some((Emote::Sleep, 2.9, 5.1)),
+                }
+            }
+        }
+    }
+
+    /// The crab's left edge at `t`.
+    fn x_at(&self, t: f32) -> f32 {
+        let Some(first) = self.path.first() else {
+            return 0.0;
+        };
+        let mut previous = *first;
+        for &(time, x) in &self.path {
+            if t <= time {
+                let span = (time - previous.0).max(f32::EPSILON);
+                let progress = ((t - previous.0) / span).clamp(0.0, 1.0);
+                return previous.1 + (x - previous.1) * progress;
+            }
+            previous = (time, x);
+        }
+        previous.1
+    }
+
+    fn face_at(&self, t: f32) -> Face {
+        self.faces
+            .iter()
+            .rev()
+            .find(|(from, _)| t >= *from)
+            .map_or(Face::Neutral, |(_, face)| *face)
+    }
+
+    fn step_at(&self, t: f32) -> bool {
+        self.walking
+            .iter()
+            .any(|(from, to)| t >= *from && t < *to && ((t - from) * STEP_FPS) as u32 % 2 == 1)
+    }
+}
+
+/* ---------------------------------------------------------------- Mascot */
+
+pub struct Mascot {
+    hwnd: HWND,
+    _target: DesktopWindowTarget,
+    reaction: ContainerVisual,
+    poke_heart: SpriteVisual,
+    script: Script,
+    started: Instant,
+    /// The window's top-left corner on screen, and the crab's size.
+    origin: POINT,
+    /// How the upright scene sits in the window.
+    turn: Turn,
+    crab: (f32, f32),
+    crab_top: f32,
+    cell: f32,
+    last_poke: Option<Instant>,
+}
+
+impl Mascot {
+    /// `character` plays `act` at `place`. `scale` is the monitor's (1.0 at
+    /// 100 %).
+    pub fn play(
+        gfx: &Gfx,
+        character: Character,
+        act: Act,
+        place: Place,
+        scale: f32,
+    ) -> Option<Self> {
+        match Self::build(gfx, character, act, place, scale) {
+            Ok(mascot) => Some(mascot),
+            Err(error) => {
+                timphop_shell::log::line(&format!("mascota: {error:#}"));
+                None
+            }
+        }
+    }
+
+    fn build(gfx: &Gfx, character: Character, act: Act, place: Place, scale: f32) -> Result<Self> {
+        let placement::Geometry {
+            rect,
+            turn,
+            crab,
+            crab_top,
+            cell,
+            ..
+        } = placement::Geometry::new(character, place, scale);
+        let script = Script::new(act, turn.width, crab.0);
+
+        let hwnd = create_window(rect, None)?;
+        let built = || -> Result<(DesktopWindowTarget, ContainerVisual, SpriteVisual)> {
+            // SAFETY: `hwnd` is the live window created above.
+            let target = unsafe {
+                gfx.compositor
+                    .cast::<ICompositorDesktopInterop>()?
+                    .CreateDesktopWindowTarget(hwnd, true)?
+            };
+            let (root, reaction, poke_heart) =
+                choreograph(gfx, character, &script, crab, crab_top, cell)?;
+            if let Some(matrix) = turn.matrix() {
+                root.SetTransformMatrix(matrix)?;
+            }
+            target.SetRoot(&root)?;
+            Ok((target, reaction, poke_heart))
+        };
+        let (target, reaction, poke_heart) = match built() {
+            Ok(parts) => parts,
+            Err(error) => {
+                // SAFETY: Our own window, created above.
+                unsafe {
+                    let _ = DestroyWindow(hwnd);
+                }
+                return Err(error);
+            }
+        };
+        // SAFETY: Our own window; shown without taking the focus.
+        unsafe {
+            let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+        }
+        Ok(Self {
+            hwnd,
+            _target: target,
+            reaction,
+            poke_heart,
+            script,
+            started: Instant::now(),
+            origin: POINT {
+                x: rect.left,
+                y: rect.top,
+            },
+            turn,
+            crab,
+            crab_top,
+            cell,
+            last_poke: None,
+        })
+    }
+
+    /// `true` once the act is over and the crab can go.
+    pub fn finished(&self) -> bool {
+        self.started.elapsed() >= Duration::from_secs_f32(self.script.seconds)
+    }
+
+    /// The pointer at `point`: if it is on the crab, a hop and a heart.
+    pub fn poke(&mut self, gfx: &Gfx, point: POINT) {
+        let t = self.started.elapsed().as_secs_f32();
+        // Not while popping in or out.
+        if t < POP || t > self.script.seconds - POP {
+            return;
+        }
+        if self
+            .last_poke
+            .is_some_and(|last| last.elapsed() < Duration::from_millis(900))
+        {
+            return;
+        }
+        // Compared in the upright scene, whichever way the window holds it.
+        let left = self.script.x_at(t);
+        let top = self.crab_top;
+        let (x, y) = self.turn.to_scene(
+            (point.x - self.origin.x) as f32,
+            (point.y - self.origin.y) as f32,
+        );
+        if x < left
+            || x >= left + self.crab.0
+            || y < top - 3.0 * self.cell
+            || y >= top + self.crab.1
+        {
+            return;
+        }
+        self.last_poke = Some(Instant::now());
+        let _ = react(
+            gfx,
+            &self.reaction,
+            &self.poke_heart,
+            self.cell,
+            self.crab_top,
+        );
+    }
+}
+
+impl Drop for Mascot {
+    fn drop(&mut self) {
+        // SAFETY: Our own window, destroyed once.
+        unsafe {
+            let _ = DestroyWindow(self.hwnd);
+        }
+    }
+}
+
+/// The visual tree and its animations:
+///
+/// root → path (slides along the act's path)
+///          ├ hop (hops, trembles, pops in and out)
+///          │   └ reaction (pointer squash and stretch)
+///          │       └ one sprite per face and leg pose, switched on and off
+///          ├ emote (rises and fades)
+///          └ poke heart (only on a poke)
+fn choreograph(
+    gfx: &Gfx,
+    character: Character,
+    script: &Script,
+    crab: (f32, f32),
+    crab_top: f32,
+    cell: f32,
+) -> Result<(ContainerVisual, ContainerVisual, SpriteVisual)> {
+    let c = &gfx.compositor;
+    let seconds = script.seconds;
+    let duration = TimeSpan {
+        Duration: (seconds as f64 * 1e7) as i64,
+    };
+    let at = |t: f32| (t / seconds).clamp(0.0, 1.0);
+    let linear: CompositionEasingFunction = c.CreateLinearEasingFunction()?.cast()?;
+    let out: CompositionEasingFunction = c
+        .CreateCubicBezierEasingFunction(Vector2::new(0.2, 0.9), Vector2::new(0.3, 1.0))?
+        .cast()?;
+    let cell_px = cell as u32;
+
+    let root = c.CreateContainerVisual()?;
+    root.SetRelativeSizeAdjustment(Vector2::new(1.0, 1.0))?;
+    let path = c.CreateContainerVisual()?;
+    path.SetSize(Vector2::new(crab.0, crab_top + crab.1))?;
+    root.Children()?.InsertAtTop(&path)?;
+
+    // The walk: the left edge along the path, linear between its points.
+    let slide = c.CreateVector3KeyFrameAnimation()?;
+    slide.SetDuration(duration)?;
+    for &(time, x) in &script.path {
+        slide.InsertKeyFrameWithEasingFunction(at(time), Vector3::new(x, 0.0, 0.0), &linear)?;
+    }
+    if script.path.len() == 1 {
+        path.SetOffset(Vector3::new(script.path[0].1, 0.0, 0.0))?;
+    } else {
+        path.StartAnimation(h!("Offset"), &slide)?;
+    }
+
+    // Hops, trembling, and the pop in and out (scale from the feet).
+    let hop = c.CreateContainerVisual()?;
+    hop.SetSize(Vector2::new(crab.0, crab.1))?;
+    hop.SetOffset(Vector3::new(0.0, crab_top, 0.0))?;
+    hop.SetCenterPoint(Vector3::new(crab.0 / 2.0, crab.1, 0.0))?;
+    path.Children()?.InsertAtTop(&hop)?;
+
+    let lift = c.CreateVector3KeyFrameAnimation()?;
+    lift.SetDuration(duration)?;
+    lift.InsertKeyFrame(0.0, Vector3::new(0.0, crab_top, 0.0))?;
+    for &(start, height) in &script.hops {
+        let up = Vector3::new(0.0, crab_top - height * cell, 0.0);
+        let down = Vector3::new(0.0, crab_top, 0.0);
+        lift.InsertKeyFrameWithEasingFunction(at(start), down, &linear)?;
+        lift.InsertKeyFrameWithEasingFunction(at(start + HOP * 0.45), up, &out)?;
+        lift.InsertKeyFrameWithEasingFunction(at(start + HOP), down, &linear)?;
+    }
+    if let Some((from, to)) = script.shake {
+        // A cell either way, twelve times a second.
+        let mut t = from;
+        let mut side = 1.0;
+        lift.InsertKeyFrameWithEasingFunction(at(from), Vector3::new(0.0, crab_top, 0.0), &linear)?;
+        while t < to {
+            t += 1.0 / 12.0;
+            lift.InsertKeyFrameWithEasingFunction(
+                at(t),
+                Vector3::new(side * cell * 0.5, crab_top, 0.0),
+                &linear,
+            )?;
+            side = -side;
+        }
+        lift.InsertKeyFrameWithEasingFunction(
+            at(t + 0.05),
+            Vector3::new(0.0, crab_top, 0.0),
+            &linear,
+        )?;
+    }
+    lift.InsertKeyFrame(1.0, Vector3::new(0.0, crab_top, 0.0))?;
+    hop.StartAnimation(h!("Offset"), &lift)?;
+
+    let pop = c.CreateVector3KeyFrameAnimation()?;
+    pop.SetDuration(duration)?;
+    pop.InsertKeyFrame(0.0, Vector3::new(0.0, 0.0, 1.0))?;
+    pop.InsertKeyFrameWithEasingFunction(at(POP * 0.7), Vector3::new(1.15, 1.15, 1.0), &out)?;
+    pop.InsertKeyFrameWithEasingFunction(at(POP), Vector3::new(1.0, 1.0, 1.0), &linear)?;
+    pop.InsertKeyFrameWithEasingFunction(at(seconds - POP), Vector3::new(1.0, 1.0, 1.0), &linear)?;
+    pop.InsertKeyFrameWithEasingFunction(at(seconds), Vector3::new(0.0, 0.0, 1.0), &linear)?;
+    hop.StartAnimation(h!("Scale"), &pop)?;
+
+    // Faces and steps: every pose the act uses is a sprite, shown only
+    // while it is current. Sampled at the step rate, cut, not faded.
+    let mut poses: Vec<(Face, bool)> = Vec::new();
+    let samples = (seconds * STEP_FPS).ceil() as u32 + 1;
+    let timeline: Vec<(f32, (Face, bool))> = (0..samples)
+        .map(|index| {
+            let t = (index as f32 / STEP_FPS).min(seconds);
+            (t, (script.face_at(t), script.step_at(t)))
+        })
+        .collect();
+    for (_, pose) in &timeline {
+        if !poses.contains(pose) {
+            poses.push(*pose);
+        }
+    }
+    // Pointer reactions have their own transform, so they cannot replace the
+    // act's entry/exit Scale animation or leave the mascot visible at the end.
+    let reaction = c.CreateContainerVisual()?;
+    reaction.SetSize(Vector2::new(crab.0, crab.1))?;
+    reaction.SetCenterPoint(Vector3::new(crab.0 / 2.0, crab.1, 0.0))?;
+    hop.Children()?.InsertAtTop(&reaction)?;
+    let poses_layer = reaction.Children()?;
+    for pose in &poses {
+        let sprite = sprite(gfx, &pose_image(character, pose.0, pose.1, cell_px))?;
+        poses_layer.InsertAtTop(&sprite)?;
+        let shown = c.CreateScalarKeyFrameAnimation()?;
+        shown.SetDuration(duration)?;
+        let mut current = timeline.first().map(|(_, first)| first == pose);
+        shown.InsertKeyFrame(0.0, if current == Some(true) { 1.0 } else { 0.0 })?;
+        for (t, at_pose) in &timeline {
+            let visible = at_pose == pose;
+            if Some(visible) != current {
+                let value = if visible { 1.0 } else { 0.0 };
+                shown.InsertKeyFrameWithEasingFunction(
+                    (at(*t) - 0.0005).max(0.0),
+                    if visible { 0.0 } else { 1.0 },
+                    &linear,
+                )?;
+                shown.InsertKeyFrameWithEasingFunction(at(*t), value, &linear)?;
+                current = Some(visible);
+            }
+        }
+        sprite.StartAnimation(h!("Opacity"), &shown)?;
+    }
+
+    // The emote rises from above the head and fades.
+    if let Some((emote, from, to)) = script.emote {
+        let sprite = sprite(gfx, &emote_image(emote, cell_px))?;
+        let size = sprite.Size()?;
+        let x = (crab.0 - size.X) / 2.0
+            + if emote == Emote::Sleep {
+                4.0 * cell
+            } else {
+                0.0
+            };
+        let start = crab_top - size.Y - cell;
+        sprite.SetOffset(Vector3::new(x, start, 0.0))?;
+        path.Children()?.InsertAtTop(&sprite)?;
