@@ -72,4 +72,412 @@ impl MultiWindowLayout {
         // On a side dock the row of previews sits beside the icon, in the
         // width left between the dock and the far side of the screen.
         let room = match edge {
-            DockEdge::Bottom => screen.right - s
+            DockEdge::Bottom => screen.right - screen.left,
+            DockEdge::Left => screen.right - anchor.right - gap,
+            DockEdge::Right => anchor.left - gap - screen.left,
+        };
+        let available = (room as f32 - 32.0 * scale).max(1.0);
+        let per_page = (((available - 2.0 * PADDING * scale + GAP * scale)
+            / ((CARD_WIDTH + GAP) * scale)) as usize)
+            .clamp(1, 5);
+        let shown = count.min(per_page);
+        let header = if count > per_page { HEADER } else { 0.0 };
+        let card_width = (CARD_WIDTH * scale).min((available - 2.0 * PADDING * scale).max(1.0));
+        let width = (2.0 * PADDING * scale
+            + shown as f32 * card_width
+            + shown.saturating_sub(1) as f32 * GAP * scale)
+            .ceil() as i32;
+        let height = ((2.0 * PADDING + header + CARD_HEIGHT) * scale).ceil() as i32;
+        let middle_y = (anchor.top + (anchor.bottom - anchor.top) / 2) - height / 2;
+        let beside_top = middle_y.clamp(screen.top, (screen.bottom - height).max(screen.top));
+        let (left, top) = match edge {
+            DockEdge::Bottom => (
+                ((anchor.left + (anchor.right - anchor.left) / 2) - width / 2)
+                    .clamp(screen.left, (screen.right - width).max(screen.left)),
+                (anchor.top - height - gap).max(screen.top),
+            ),
+            DockEdge::Left => ((anchor.right + gap).min(screen.right - width), beside_top),
+            DockEdge::Right => ((anchor.left - gap - width).max(screen.left), beside_top),
+        };
+        let cards = (0..shown)
+            .map(|index| {
+                let x = PADDING * scale + index as f32 * (card_width + GAP * scale);
+                let y = (PADDING + header) * scale;
+                RECT {
+                    left: x.round() as i32,
+                    top: y.round() as i32,
+                    right: (x + card_width).round() as i32,
+                    bottom: (y + CARD_HEIGHT * scale).round() as i32,
+                }
+            })
+            .collect();
+        Self {
+            screen,
+            bounds: RECT {
+                left,
+                top,
+                right: left + width,
+                bottom: top + height,
+            },
+            cards,
+            per_page,
+            edge,
+        }
+    }
+
+    fn hit(&self, point: POINT) -> Option<usize> {
+        self.cards.iter().position(|rect| contains(*rect, point))
+    }
+
+    fn hit_close(&self, point: POINT, scale: f32) -> Option<usize> {
+        self.cards.iter().position(|rect| {
+            let card_rect = timphop_core::layout::Rect {
+                x: rect.left as f32,
+                y: rect.top as f32,
+                width: (rect.right - rect.left) as f32,
+                height: (rect.bottom - rect.top) as f32,
+            };
+            let bounds = timphop_core::preview::close_button_bounds(card_rect, scale);
+            timphop_core::preview::contains(
+                bounds.hit,
+                timphop_core::preview::Point {
+                    x: point.x as f32,
+                    y: point.y as f32,
+                },
+            )
+        })
+    }
+
+    fn keeps_open(&self, anchor: RECT, point: POINT) -> bool {
+        if contains(self.bounds, point) || contains(anchor, point) {
+            return true;
+        }
+        // Widen towards the whole picker: a diagonal path to an outer card
+        // must stay connected, even when the picker is clamped to a screen edge.
+        // The narrow end still belongs only to the source icon.
+        match self.edge {
+            DockEdge::Bottom => in_handoff(
+                (point.x, point.y),
+                (anchor.left, anchor.right),
+                (self.bounds.left, self.bounds.right),
+                (anchor.top, self.bounds.bottom),
+            ),
+            DockEdge::Left => in_handoff(
+                (point.y, point.x),
+                (anchor.top, anchor.bottom),
+                (self.bounds.top, self.bounds.bottom),
+                (anchor.right, self.bounds.left),
+            ),
+            DockEdge::Right => in_handoff(
+                (point.y, point.x),
+                (anchor.top, anchor.bottom),
+                (self.bounds.top, self.bounds.bottom),
+                (anchor.left, self.bounds.right),
+            ),
+        }
+    }
+}
+
+fn in_handoff(
+    point: (i32, i32),
+    source: (i32, i32),
+    picker: (i32, i32),
+    faces: (i32, i32),
+) -> bool {
+    let distance = f64::from(faces.1) - f64::from(faces.0);
+    if distance == 0.0 {
+        return false;
+    }
+    let t = (f64::from(point.1) - f64::from(faces.0)) / distance;
+    if !(0.0..=1.0).contains(&t) {
+        return false;
+    }
+    let left = f64::from(source.0) + (f64::from(picker.0) - f64::from(source.0)) * t;
+    let right = f64::from(source.1) + (f64::from(picker.1) - f64::from(source.1)) * t;
+    f64::from(point.0) >= left && f64::from(point.0) < right
+}
+
+fn contains(rect: RECT, point: POINT) -> bool {
+    point.x >= rect.left && point.x < rect.right && point.y >= rect.top && point.y < rect.bottom
+}
+
+/// The thumbnail starts below the shared title/close-button row.
+fn thumbnail_top_inset(scale: f32) -> f32 {
+    let close = timphop_core::preview::close_button_bounds(
+        timphop_core::layout::Rect {
+            x: 0.0,
+            y: 0.0,
+            width: CARD_WIDTH,
+            height: CARD_HEIGHT,
+        },
+        scale,
+    );
+    (CAPTION_HEIGHT * scale)
+        .max(close.visual.y + close.visual.height + CLOSE_BUTTON_GAP * scale.max(0.5))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MultiWindowAction {
+    Activate(isize),
+    Close(isize),
+}
+
+struct Card {
+    root: ContainerVisual,
+    highlight: SpriteVisual,
+    close_btn: SpriteVisual,
+    close_normal_brush: CompositionSurfaceBrush,
+    close_hover_brush: CompositionSurfaceBrush,
+}
+
+pub struct MultiWindowView {
+    pub app_id: String,
+    hwnd: HWND,
+    target: Option<DesktopWindowTarget>,
+    thumbnails: Thumbnails,
+    windows: Vec<isize>,
+    layout: MultiWindowLayout,
+    anchor: RECT,
+    scale: f32,
+    theme: Theme,
+    page: usize,
+    cards: Vec<Card>,
+    opened: Instant,
+    animated: bool,
+    left_at: Option<Instant>,
+    pressed: Option<usize>,
+    close_hovered: Option<usize>,
+    close_pressed: Option<usize>,
+    mouse_was_down: bool,
+    foreground: isize,
+    peek_dwell: peek::Dwell,
+    peek: Option<peek::Preview>,
+    /// The card lit when the opened view was last drawn. Once open, only that
+    /// changes what it shows, so a tick that finds it the same touches
+    /// nothing: no composition batch and no DWM work while the view rests.
+    drawn: Option<Option<usize>>,
+}
+
+/// Where the view opens: the app's icon and display, and the screen edge
+/// the dock is on.
+pub struct Anchor {
+    pub icon: RECT,
+    pub screen: RECT,
+    pub edge: DockEdge,
+}
+
+impl MultiWindowView {
+    pub fn refresh_backdrops(&self, gfx: &Gfx) -> Result<()> {
+        if let Some(target) = &self.target {
+            gfx.refresh_window_backdrops(self.hwnd, &target.Root()?.cast()?)?;
+        }
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn show(
+        gfx: &Gfx,
+        app_id: String,
+        windows: Vec<isize>,
+        at: &Anchor,
+        scale: f32,
+        theme: Theme,
+    ) -> Result<Self> {
+        // SAFETY: Class and window belong to this UI thread. Once created,
+        // `view` owns the HWND even if subsequent graphics setup fails.
+        let hwnd = unsafe {
+            let instance = GetModuleHandleW(None)?;
+            let class = w!("MuelleMultiWindowView");
+            RegisterClassW(&WNDCLASSW {
+                lpfnWndProc: Some(multi_window_view_proc),
+                hInstance: instance.into(),
+                hCursor: LoadCursorW(None, IDC_ARROW)?,
+                lpszClassName: class,
+                ..Default::default()
+            });
+            CreateWindowExW(
+                WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+                class,
+                w!("Muelle window previews"),
+                WS_POPUP,
+                0,
+                0,
+                0,
+                0,
+                None,
+                None,
+                Some(instance.into()),
+                None,
+            )?
+        };
+        let mut view = Self {
+            app_id,
+            hwnd,
+            target: None,
+            thumbnails: Thumbnails::new(hwnd),
+            layout: MultiWindowLayout::new(at.screen, at.icon, at.edge, scale, windows.len()),
+            windows,
+            anchor: at.icon,
+            scale,
+            theme,
+            page: 0,
+            cards: Vec::new(),
+            opened: Instant::now(),
+            drawn: None,
+            animated: animations_enabled(),
+            left_at: None,
+            pressed: None,
+            close_hovered: None,
+            close_pressed: None,
+            mouse_was_down: false,
+            foreground: tracker::foreground_window(),
+            peek_dwell: peek::Dwell::default(),
+            peek: None,
+        };
+        // Match the dock's native backdrop setup. Unsupported Windows versions
+        // fall back to an opaque tint.
+        let _ = timphop_shell::system::enable_host_backdrop(hwnd.0 as isize);
+        // SAFETY: This process owns the top-level destination window.
+        view.target = Some(unsafe {
+            gfx.compositor
+                .cast::<ICompositorDesktopInterop>()?
+                .CreateDesktopWindowTarget(hwnd, true)?
+        });
+        view.rebuild(gfx)?;
+        let bounds = view.layout.bounds;
+        // SAFETY: Show our window without stealing focus from the active app.
+        unsafe {
+            SetWindowPos(
+                hwnd,
+                Some(HWND_TOPMOST),
+                bounds.left,
+                bounds.top,
+                bounds.right - bounds.left,
+                bounds.bottom - bounds.top,
+                SWP_NOACTIVATE | SWP_SHOWWINDOW,
+            )?;
+            SetTimer(Some(hwnd), TIMER, 16, None);
+        }
+        view.update()?;
+        Ok(view)
+    }
+
+    pub fn matches(&self, windows: &[isize]) -> bool {
+        self.windows.len() == windows.len()
+            && self.windows.iter().all(|hwnd| windows.contains(hwnd))
+    }
+
+    fn local_cursor(&self) -> Result<POINT> {
+        let mut point = POINT::default();
+        // SAFETY: Valid output buffer for a read-only query.
+        unsafe {
+            GetCursorPos(&mut point)?;
+        }
+        point.x -= self.layout.bounds.left;
+        point.y -= self.layout.bounds.top;
+        Ok(point)
+    }
+
+    fn rebuild(&mut self, gfx: &Gfx) -> Result<()> {
+        self.clear_peek();
+        // A page or window-list change invalidates card indices. A release
+        // after that change must not activate/close a different session.
+        self.pressed = None;
+        self.close_pressed = None;
+        self.close_hovered = None;
+        let c = &gfx.compositor;
+        let root = c.CreateContainerVisual()?;
+        let layers = root.Children()?;
+        let width = (self.layout.bounds.right - self.layout.bounds.left) as f32;
+        let height = (self.layout.bounds.bottom - self.layout.bounds.top) as f32;
+        let panel = self.theme.panel(
+            gfx,
+            Vector2 {
+                X: width,
+                Y: height,
+            },
+            18.0 * self.scale,
+            self.scale,
+        )?;
+        layers.InsertAtTop(&panel)?;
+        let ink = if self.theme.light {
+            Ink::Dark
+        } else {
+            Ink::Light
+        };
+        if self.windows.len() > self.layout.per_page {
+            let heading = format!(
+                "{}–{} / {}",
+                self.page + 1,
+                (self.page + self.layout.per_page).min(self.windows.len()),
+                self.windows.len()
+            );
+            let label = gfx.text_brush(&heading, self.scale, true, ink)?;
+            let header = c.CreateSpriteVisual()?;
+            header.SetBrush(&label.brush)?;
+            header.SetSize(Vector2 {
+                X: label.width.min(width - 2.0 * PADDING * self.scale),
+                Y: label.height,
+            })?;
+            header.SetOffset(Vector3 {
+                X: PADDING * self.scale,
+                Y: PADDING * self.scale,
+                Z: 0.0,
+            })?;
+            layers.InsertAtTop(&header)?;
+        }
+        self.cards.clear();
+        let shown =
+            &self.windows[self.page..(self.page + self.layout.per_page).min(self.windows.len())];
+        self.thumbnails.sync(shown);
+        for (&hwnd, rect) in shown.iter().zip(&self.layout.cards) {
+            let card = c.CreateContainerVisual()?;
+            let size = Vector2 {
+                X: (rect.right - rect.left) as f32,
+                Y: (rect.bottom - rect.top) as f32,
+            };
+            card.SetSize(size)?;
+            let shape = c.CreateRoundedRectangleGeometry()?;
+            shape.SetSize(size)?;
+            shape.SetCornerRadius(Vector2 {
+                X: timphop_core::preview::PREVIEW_CARD_CORNER_RADIUS * self.scale,
+                Y: timphop_core::preview::PREVIEW_CARD_CORNER_RADIUS * self.scale,
+            })?;
+            card.SetClip(&c.CreateGeometricClipWithGeometry(&shape)?)?;
+            let background = c.CreateSpriteVisual()?;
+            background.SetSize(size)?;
+            background.SetBrush(&c.CreateColorBrushWithColor(if self.theme.light {
+                Color {
+                    A: 56,
+                    R: 241,
+                    G: 241,
+                    B: 244,
+                }
+            } else {
+                Color {
+                    A: 40,
+                    R: 38,
+                    G: 38,
+                    B: 43,
+                }
+            })?)?;
+            card.Children()?.InsertAtTop(&background)?;
+            let highlight = c.CreateSpriteVisual()?;
+            highlight.SetSize(size)?;
+            highlight.SetBrush(&c.CreateColorBrushWithColor(Color {
+                A: 75,
+                R: 80,
+                G: 150,
+                B: 255,
+            })?)?;
+            highlight.SetOpacity(0.0)?;
+            card.Children()?.InsertAtTop(&highlight)?;
+            let title = tracker::title(hwnd);
+            let title = if title.is_empty() {
+                text().new_window.replace('&', "")
+            } else {
+                title
+            };
+            let close_bounds = timphop_core::preview::close_button_bounds(
+                timphop_core::layout::Rect {
+                    x: 0.0,
