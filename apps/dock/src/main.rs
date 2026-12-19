@@ -156,3 +156,243 @@ fn run_dock(recovered: bool) -> Result<()> {
             timphop_shell::log::flush();
             return Ok(());
         }
+        timphop_shell::system::ShellWaitOutcome::Ready => {
+            if shell_wait.as_millis() >= 20 {
+                timphop_shell::log::line(&format!(
+                    "inicio: shell de Windows listo tras {} ms",
+                    shell_wait.as_millis()
+                ));
+            }
+        }
+        timphop_shell::system::ShellWaitOutcome::TimedOut => {
+            timphop_shell::log::line(&format!(
+                "inicio: espera al shell agotada tras {} ms; se continúa",
+                shell_wait.as_millis()
+            ));
+        }
+    }
+    // Keep the recovery channel alive through startup errors and final cleanup.
+    let _recovery_event = guard::spawn(recovered)?;
+    let _island = spawn_island();
+    let result = initialize_dock();
+    if let Err(error) = &result {
+        recovery::graphics_error(error);
+        timphop_shell::log::line(&format!(
+            "el dock falló tras {} ms desde el inicio del proceso: {error:#}",
+            startup.elapsed().as_millis()
+        ));
+    }
+    taskbar::give_back_on_exit();
+    timphop_shell::log::flush();
+    result
+}
+
+fn island_already_running() -> bool {
+    use windows::Win32::{
+        Foundation::CloseHandle,
+        System::Diagnostics::ToolHelp::{
+            CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
+            TH32CS_SNAPPROCESS,
+        },
+    };
+    let Ok(snapshot) = (unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) }) else {
+        return false;
+    };
+    let mut entry = PROCESSENTRY32W {
+        dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
+        ..Default::default()
+    };
+    let mut found = false;
+    if unsafe { Process32FirstW(snapshot, &mut entry) }.is_ok() {
+        loop {
+            let len = entry
+                .szExeFile
+                .iter()
+                .position(|&c| c == 0)
+                .unwrap_or(entry.szExeFile.len());
+            let name = String::from_utf16_lossy(&entry.szExeFile[..len]);
+            if name.eq_ignore_ascii_case("timphop-island.exe") {
+                found = true;
+                break;
+            }
+            if unsafe { Process32NextW(snapshot, &mut entry) }.is_err() {
+                break;
+            }
+        }
+    }
+    unsafe {
+        let _ = CloseHandle(snapshot);
+    }
+    found
+}
+
+fn spawn_island() -> Option<IslandGuard> {
+    if island_already_running() {
+        return None;
+    }
+    let exe = env::current_exe().ok()?.with_file_name("timphop-island.exe");
+    if !exe.is_file() {
+        return None;
+    }
+    let mut cmd = std::process::Command::new(&exe);
+    cmd.arg("--autostart");
+    if let Some(dir) = exe.parent() {
+        cmd.current_dir(dir);
+    }
+    let child = cmd.spawn().ok()?;
+    Some(IslandGuard(child))
+}
+
+struct IslandGuard(std::process::Child);
+
+impl Drop for IslandGuard {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// Moves to the user's folder, as programs Explorer starts without a folder
+/// of their own do. Whatever Muelle starts without a folder of its own (a folder, a document, a jump list
+/// item, its own helpers) starts in Muelle's working folder. That was the
+/// folder Muelle was started from: its install folder from the Start menu,
+/// or a repository from a terminal, which then stayed in use and could not
+/// be moved or removed while those programs ran. On failure Muelle keeps the
+/// folder it has.
+fn leave_working_folder() {
+    if let Some(home) = env::var_os("USERPROFILE") {
+        let _ = env::set_current_dir(home);
+    }
+}
+
+/// Time between Windows creating this process and its first line of code.
+/// At sign-in that is mostly antivirus holding an image it has not yet
+/// trusted, which no code in the process can shorten; logged to tell it apart
+/// from Muelle's own startup.
+fn launch_delay_ms() -> Option<u64> {
+    use windows::Win32::{
+        Foundation::FILETIME,
+        System::{
+            SystemInformation::GetSystemTimeAsFileTime,
+            Threading::{GetCurrentProcess, GetProcessTimes},
+        },
+    };
+    let ticks =
+        |time: FILETIME| (u64::from(time.dwHighDateTime) << 32) | u64::from(time.dwLowDateTime);
+    let (mut created, mut exited, mut kernel, mut user) = Default::default();
+    // SAFETY: Queries this process's own times into local out-parameters.
+    unsafe {
+        GetProcessTimes(
+            GetCurrentProcess(),
+            &mut created,
+            &mut exited,
+            &mut kernel,
+            &mut user,
+        )
+        .ok()?;
+        Some(ticks(GetSystemTimeAsFileTime()).saturating_sub(ticks(created)) / 10_000)
+    }
+}
+
+/// See `initialize_dock`.
+fn keep_mta_alive() -> Result<()> {
+    // SAFETY: No arguments; the cookie is dropped without decrementing.
+    unsafe { windows::Win32::System::Com::CoIncrementMTAUsage() }
+        .context("no se pudo mantener el apartamento COM multihilo")?;
+    Ok(())
+}
+
+fn initialize_dock() -> Result<()> {
+    // Worker threads (Task Scheduler, icons, the tray) join and leave COM's
+    // multithreaded apartment. When the last one left, COM tore the MTA down
+    // and unloaded DLLs with it, dcomp.dll included, while the UI thread's
+    // compositor still used it: an access violation at sign-in, where those
+    // workers overlap the compositor's creation (crash dumps 7992, 8408,
+    // 7336). Keeping the MTA alive for the whole process, as Microsoft
+    // recommends for this, stops that. The usage is never released: the
+    // process ends with it.
+    keep_mta_alive()?;
+    // SAFETY: Sets DPI awareness (if not already locked by the application manifest)
+    // and initializes the dispatcher before creating windows.
+    let _queue = unsafe {
+        let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        // The compositor requires a dispatcher queue on its thread; this also
+        // initializes COM, which icon extraction requires.
+        CreateDispatcherQueueController(DispatcherQueueOptions {
+            dwSize: size_of::<DispatcherQueueOptions>() as u32,
+            threadType: DQTYPE_THREAD_CURRENT,
+            apartmentType: DQTAT_COM_STA,
+        })?
+    };
+
+    // Moves the `Run` autostart of 0.1.9-0.1.10 to the logon task, off the UI thread.
+    let _ = std::thread::Builder::new()
+        .name("muelle-autostart".into())
+        .spawn(autostart::migrate);
+    app::run()
+}
+
+#[cfg(test)]
+mod startup_com_tests {
+    use super::*;
+    use std::process::Command;
+    use windows::{
+        UI::Composition::Compositor,
+        Win32::System::{
+            Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize},
+            LibraryLoader::GetModuleHandleW,
+        },
+    };
+
+    /// Runs in a child process: the MTA is process-wide state.
+    #[test]
+    fn mta_child() -> Result<()> {
+        let Ok(mode) = env::var("MUELLE_MTA_TEST_CHILD") else {
+            return Ok(());
+        };
+        if mode == "kept" {
+            keep_mta_alive()?;
+        }
+        // As at startup: the UI thread's dispatcher queue and compositor...
+        let _queue = unsafe {
+            CreateDispatcherQueueController(DispatcherQueueOptions {
+                dwSize: size_of::<DispatcherQueueOptions>() as u32,
+                threadType: DQTYPE_THREAD_CURRENT,
+                apartmentType: DQTAT_COM_STA,
+            })?
+        };
+        // ...created while a worker is inside the MTA, which it leaves only
+        // afterwards, as `autostart::migrate` does at sign-in.
+        let (entered, inside) = std::sync::mpsc::channel();
+        let (created, leave) = std::sync::mpsc::channel::<()>();
+        let worker = std::thread::spawn(move || unsafe {
+            let ok = CoInitializeEx(None, COINIT_MULTITHREADED).is_ok();
+            let _ = entered.send(());
+            let _ = leave.recv();
+            if ok {
+                CoUninitialize();
+            }
+        });
+        inside.recv()?;
+        let compositor = Compositor::new()?;
+        let _visual = compositor.CreateSpriteVisual()?;
+        created.send(())?;
+        worker
+            .join()
+            .map_err(|_| anyhow::anyhow!("worker panicked"))?;
+        let loaded = unsafe { GetModuleHandleW(w!("dcomp.dll")) }.is_ok();
+        anyhow::ensure!(loaded, "dcomp.dll was unloaded under the compositor");
+        compositor.CreateSpriteVisual()?;
+        Ok(())
+    }
+
+    #[test]
+    fn the_compositor_survives_workers_leaving_the_multithreaded_apartment() -> Result<()> {
+        let status = Command::new(env::current_exe()?)
+            .args(["--exact", "startup_com_tests::mta_child", "--nocapture"])
+            .env("MUELLE_MTA_TEST_CHILD", "kept")
+            .status()?;
+        anyhow::ensure!(status.success(), "child failed: {status}");
+        Ok(())
+    }
+}
