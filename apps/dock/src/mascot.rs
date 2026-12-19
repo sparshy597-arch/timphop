@@ -1834,3 +1834,292 @@ fn choreograph(
         let start = crab_top - size.Y - cell;
         sprite.SetOffset(Vector3::new(x, start, 0.0))?;
         path.Children()?.InsertAtTop(&sprite)?;
+        let rise = c.CreateVector3KeyFrameAnimation()?;
+        rise.SetDuration(duration)?;
+        rise.InsertKeyFrame(0.0, Vector3::new(x, start, 0.0))?;
+        rise.InsertKeyFrameWithEasingFunction(at(from), Vector3::new(x, start, 0.0), &linear)?;
+        rise.InsertKeyFrameWithEasingFunction(
+            at(to),
+            Vector3::new(x, start - 5.0 * cell, 0.0),
+            &out,
+        )?;
+        rise.InsertKeyFrame(1.0, Vector3::new(x, start - 5.0 * cell, 0.0))?;
+        sprite.StartAnimation(h!("Offset"), &rise)?;
+        let fade = c.CreateScalarKeyFrameAnimation()?;
+        fade.SetDuration(duration)?;
+        fade.InsertKeyFrame(0.0, 0.0)?;
+        fade.InsertKeyFrameWithEasingFunction(at(from), 0.0, &linear)?;
+        fade.InsertKeyFrameWithEasingFunction(at(from + 0.15), 1.0, &linear)?;
+        fade.InsertKeyFrameWithEasingFunction(at(to - 0.3), 1.0, &linear)?;
+        fade.InsertKeyFrameWithEasingFunction(at(to), 0.0, &linear)?;
+        fade.InsertKeyFrame(1.0, 0.0)?;
+        sprite.StartAnimation(h!("Opacity"), &fade)?;
+    }
+
+    let poke_heart = sprite(gfx, &emote_image(Emote::Heart, cell_px))?;
+    poke_heart.SetOpacity(0.0)?;
+    path.Children()?.InsertAtTop(&poke_heart)?;
+    Ok((root, reaction, poke_heart))
+}
+
+/// A poke: a quick hop and a heart above the head.
+fn react(
+    gfx: &Gfx,
+    reaction: &ContainerVisual,
+    heart: &SpriteVisual,
+    cell: f32,
+    crab_top: f32,
+) -> Result<()> {
+    let c = &gfx.compositor;
+    let duration = TimeSpan {
+        Duration: 6_500_000,
+    };
+    // The hop container's own animation keeps running; this one adds a
+    // short squash and stretch on top, through the scale.
+    let squash = c.CreateVector3KeyFrameAnimation()?;
+    squash.SetDuration(TimeSpan {
+        Duration: 3_500_000,
+    })?;
+    squash.InsertKeyFrame(0.0, Vector3::new(1.0, 1.0, 1.0))?;
+    squash.InsertKeyFrame(0.25, Vector3::new(1.12, 0.86, 1.0))?;
+    squash.InsertKeyFrame(0.6, Vector3::new(0.92, 1.12, 1.0))?;
+    squash.InsertKeyFrame(1.0, Vector3::new(1.0, 1.0, 1.0))?;
+    reaction.StartAnimation(h!("Scale"), &squash)?;
+
+    let size = heart.Size()?;
+    let hop_size = reaction.Size()?;
+    let x = (hop_size.X - size.X) / 2.0;
+    let start = crab_top - size.Y - cell;
+    let rise = c.CreateVector3KeyFrameAnimation()?;
+    rise.SetDuration(duration)?;
+    rise.InsertKeyFrame(0.0, Vector3::new(x, start, 0.0))?;
+    rise.InsertKeyFrame(1.0, Vector3::new(x, start - 6.0 * cell, 0.0))?;
+    heart.StartAnimation(h!("Offset"), &rise)?;
+    let fade = c.CreateScalarKeyFrameAnimation()?;
+    fade.SetDuration(duration)?;
+    fade.InsertKeyFrame(0.0, 1.0)?;
+    fade.InsertKeyFrame(0.65, 1.0)?;
+    fade.InsertKeyFrame(1.0, 0.0)?;
+    heart.StartAnimation(h!("Opacity"), &fade)?;
+    Ok(())
+}
+
+/// A sprite showing `image` at its exact size, never smoothed.
+fn sprite(gfx: &Gfx, image: &IconImage) -> Result<SpriteVisual> {
+    let c = &gfx.compositor;
+    let brush = c.CreateSurfaceBrushWithSurface(&gfx.image_surface(image)?)?;
+    brush.SetStretch(CompositionStretch::None)?;
+    brush.SetBitmapInterpolationMode(
+        windows::UI::Composition::CompositionBitmapInterpolationMode::NearestNeighbor,
+    )?;
+    let sprite = c.CreateSpriteVisual()?;
+    sprite.SetBrush(&brush)?;
+    sprite.SetSize(Vector2::new(image.width as f32, image.height as f32))?;
+    let _: &Visual = &sprite.cast()?;
+    Ok(sprite)
+}
+
+/// `owner`, when given, keeps the window above it (the menu bar, which
+/// raises itself whenever it redraws).
+fn create_window(rect: RECT, owner: Option<HWND>) -> Result<HWND> {
+    static CLASS: std::sync::OnceLock<()> = std::sync::OnceLock::new();
+    let class = w!("MuelleMascot");
+    // SAFETY: The class is registered once; the window is destroyed by
+    // `Mascot::drop`, or by the caller if building the act fails.
+    unsafe {
+        let instance = GetModuleHandleW(None)?;
+        CLASS.get_or_init(|| {
+            RegisterClassW(&WNDCLASSW {
+                lpfnWndProc: Some(mascot_proc),
+                hInstance: instance.into(),
+                lpszClassName: class,
+                ..Default::default()
+            });
+        });
+        // Click-through: the crab never takes a click from what is under it.
+        Ok(CreateWindowExW(
+            WS_EX_LAYERED
+                | WS_EX_TRANSPARENT
+                | WS_EX_NOREDIRECTIONBITMAP
+                | WS_EX_TOPMOST
+                | WS_EX_TOOLWINDOW
+                | WS_EX_NOACTIVATE,
+            class,
+            &HSTRING::new(),
+            WS_POPUP,
+            rect.left,
+            rect.top,
+            rect.right - rect.left,
+            rect.bottom - rect.top,
+            owner,
+            None,
+            Some(instance.into()),
+            None,
+        )?)
+    }
+}
+
+unsafe extern "system" fn mascot_proc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    // SAFETY: Default handling for our own window.
+    unsafe { DefWindowProcW(hwnd, msg, w, l) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sprites_should_be_rectangular_and_faces_inside_the_body() {
+        for row in BODY.iter().chain(LEGS.iter().flatten()) {
+            assert!(row.len() <= WIDTH + 1, "{row}");
+        }
+        for face in Face::ALL {
+            for &(row, column, _) in face.marks() {
+                assert!(row < BODY.len() && column < WIDTH, "{face:?}");
+                assert_ne!(BODY[row].as_bytes()[column], b'.', "{face:?} off the body");
+            }
+        }
+    }
+
+    #[test]
+    fn pets_are_symmetric_and_their_faces_stay_on_their_faces() {
+        for (name, pet) in [
+            ("cat", &CAT),
+            ("fox", &FOX),
+            ("capybara", &CAPYBARA),
+            ("mochi", &MOCHI),
+            ("girl", &GIRL),
+            ("santa", &santa::SANTA),
+        ] {
+            for half in pet.half {
+                // Exactly the left half (columns 0 to 11 of 0 to 23), or a
+                // whole row.
+                assert!(
+                    half.len() == PET_MIRROR.div_ceil(2) || half.len() == PET_WIDTH,
+                    "{name}: {half}"
+                );
+            }
+            for face in Face::ALL {
+                let bare = pet.body(face, false);
+                assert!(bare.iter().all(|row| row.len() == PET_WIDTH), "{name}");
+                for (row, column, cell) in pet.marks(face) {
+                    assert!(color(cell).is_some(), "{name} {face:?}");
+                    // On fur, never on the outline or outside it.
+                    assert!(
+                        !matches!(bare[row][column], b'.' | b'k'),
+                        "{name} {face:?} at {row},{column}"
+                    );
+                }
+                for step in [false, true] {
+                    let grid = pet.grid(face, step);
+                    assert!(
+                        grid.iter()
+                            .flatten()
+                            .all(|&cell| cell == b'.' || color(cell).is_some()),
+                        "{name}"
+                    );
+                }
+                // Mid-step, something moves: a paw or a hand.
+                let changed = bare
+                    .iter()
+                    .flatten()
+                    .zip(pet.body(face, true).iter().flatten())
+                    .filter(|(a, b)| a != b)
+                    .count();
+                assert!(changed > 0, "{name} {face:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn every_act_stays_in_its_scene_and_shows_its_emote_in_time() {
+        for act in Act::ALL {
+            let script = Script::new(act, 1000.0, 44.0);
+            assert!(script.seconds > 0.0, "{act:?}");
+            for &(time, x) in &script.path {
+                assert!((0.0..=script.seconds).contains(&time), "{act:?}");
+                assert!((0.0..=1000.0 - 44.0).contains(&x), "{act:?}");
+            }
+            for &(start, _) in &script.hops {
+                assert!(start + HOP <= script.seconds, "{act:?}");
+            }
+            if let Some((_, from, to)) = script.emote {
+                assert!(from < to && to <= script.seconds, "{act:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn script_should_place_the_crab_along_its_path() {
+        let script = Script::new(Act::Charging, 1000.0, 44.0);
+        assert_eq!(script.x_at(0.0), 0.0);
+        assert!((script.x_at(script.seconds) - (1000.0 - 44.0)).abs() < 0.01);
+        assert_eq!(script.face_at(2.5), Face::Love);
+        assert!(!script.step_at(2.5), "it stands still while hopping");
+    }
+
+    #[test]
+    #[ignore = "Requires Windows desktop composition"]
+    fn compositor_accepts_every_act_and_the_independent_pointer_reaction() -> Result<()> {
+        use windows::Win32::System::WinRT::{
+            CreateDispatcherQueueController, DQTAT_COM_STA, DQTYPE_THREAD_CURRENT,
+            DispatcherQueueOptions,
+        };
+        // SAFETY: The test owns the dispatcher for this thread.
+        let _queue = unsafe {
+            CreateDispatcherQueueController(DispatcherQueueOptions {
+                dwSize: size_of::<DispatcherQueueOptions>() as u32,
+                threadType: DQTYPE_THREAD_CURRENT,
+                apartmentType: DQTAT_COM_STA,
+            })?
+        };
+        let gfx = Gfx::new()?;
+        for act in Act::ALL {
+            for character in [
+                Character::Crab,
+                Character::Cat,
+                Character::Fox,
+                Character::Capybara,
+                Character::Mochi,
+                Character::Girl,
+                Character::Santa,
+            ] {
+                let script = Script::new(act, 800.0, 44.0);
+                let (_root, reaction, heart) =
+                    choreograph(&gfx, character, &script, (44.0, 30.0), 28.0, 2.0)?;
+                react(&gfx, &reaction, &heart, 2.0, 28.0)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod turn_tests {
+    use super::*;
+
+    /// The scene's rim (bottom) lands on the dock side of the window, and
+    /// `to_scene` undoes the window transform.
+    #[test]
+    fn a_turned_scene_stands_on_the_dock_and_maps_back() {
+        for edge in [DockEdge::Left, DockEdge::Right] {
+            let turn = Turn {
+                edge,
+                width: 600.0,
+                height: 80.0,
+            };
+            let m = turn.matrix().unwrap_or_default();
+            let to_window =
+                |x: f32, y: f32| (x * m.M11 + y * m.M21 + m.M41, x * m.M12 + y * m.M22 + m.M42);
+            // Feet (scene bottom) at the dock: left side of a left dock's
+            // window, right side of a right dock's.
+            let (feet_x, _) = to_window(300.0, 80.0);
+            assert_eq!(feet_x, if edge == DockEdge::Left { 0.0 } else { 80.0 });
+            for (x, y) in [(0.0, 0.0), (123.0, 40.0), (600.0, 80.0)] {
+                let (wx, wy) = to_window(x, y);
+                let (sx, sy) = turn.to_scene(wx, wy);
+                assert!((sx - x).abs() < 1e-3 && (sy - y).abs() < 1e-3, "{edge:?}");
+            }
+        }
+    }
+}
