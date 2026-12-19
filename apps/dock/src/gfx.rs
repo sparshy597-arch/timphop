@@ -1957,3 +1957,155 @@ fn draw_image_in(
 /// Windows 10, which does not have it.
 fn text_font() -> windows::core::PCWSTR {
     if timphop_shell::system::is_windows_11() {
+        w!("Segoe UI Variable Text")
+    } else {
+        w!("Segoe UI")
+    }
+}
+
+const BATTERY_CRITICAL_PERCENT: u8 = 6;
+const BATTERY_CHARGING_COLOR: D2D1_COLOR_F = rgb(0.20, 0.78, 0.35, 1.0);
+const BATTERY_CRITICAL_COLOR: D2D1_COLOR_F = rgb(1.0, 0.27, 0.23, 1.0);
+const BATTERY_SAVER_COLOR: D2D1_COLOR_F = rgb(0.98, 0.60, 0.0, 1.0);
+
+fn battery_fill_color(percent: u8, charging: bool, saver: bool, ink: Ink) -> D2D1_COLOR_F {
+    if charging {
+        BATTERY_CHARGING_COLOR
+    } else if percent <= BATTERY_CRITICAL_PERCENT {
+        BATTERY_CRITICAL_COLOR
+    } else if saver {
+        BATTERY_SAVER_COLOR
+    } else {
+        ink.color()
+    }
+}
+
+const fn rgb(r: f32, g: f32, b: f32, a: f32) -> D2D1_COLOR_F {
+    D2D1_COLOR_F { r, g, b, a }
+}
+
+#[cfg(test)]
+mod battery_color_tests {
+    use super::*;
+
+    #[test]
+    fn battery_color_follows_windows_11_priority_and_thresholds() {
+        for percent in [0, 5, 6, 7, 20, 100] {
+            for saver in [false, true] {
+                assert_eq!(
+                    battery_fill_color(percent, true, saver, Ink::Light),
+                    BATTERY_CHARGING_COLOR
+                );
+            }
+        }
+        for percent in [0, 1, 5, 6] {
+            for saver in [false, true] {
+                assert_eq!(
+                    battery_fill_color(percent, false, saver, Ink::Light),
+                    BATTERY_CRITICAL_COLOR
+                );
+            }
+        }
+        for percent in [7, 15, 20, 30, 80, 100] {
+            assert_eq!(
+                battery_fill_color(percent, false, true, Ink::Light),
+                BATTERY_SAVER_COLOR
+            );
+            assert_eq!(
+                battery_fill_color(percent, false, false, Ink::Light),
+                Ink::Light.color()
+            );
+            assert_eq!(
+                battery_fill_color(percent, false, false, Ink::Dark),
+                Ink::Dark.color()
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod recovery_tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use windows::Win32::{
+        Foundation::D2DERR_RECREATE_TARGET,
+        System::WinRT::{
+            CreateDispatcherQueueController, DQTAT_COM_STA, DQTYPE_THREAD_CURRENT,
+            DispatcherQueueOptions,
+        },
+    };
+
+    #[test]
+    fn labels_follow_the_first_letter_instead_of_the_ui_locale() {
+        for text in [
+            "العربية",
+            "(فارغ)",
+            "65% مستخدم",
+            "\u{2067}جارٍ التحديث…\u{2069}",
+        ] {
+            assert!(text_reads_rtl(text), "{text}");
+        }
+        for text in [
+            "Muelle",
+            "Claude Code (العربية)",
+            "简体中文",
+            "हिन्दी",
+            "বাংলা",
+            "65%",
+            "",
+        ] {
+            assert!(!text_reads_rtl(text), "{text}");
+        }
+    }
+
+    #[test]
+    fn drawing_error_reaches_observer_and_balances_begin_end_draw() -> Result<()> {
+        static ERRORS: AtomicUsize = AtomicUsize::new(0);
+        let _queue = unsafe {
+            CreateDispatcherQueueController(DispatcherQueueOptions {
+                dwSize: size_of::<DispatcherQueueOptions>() as u32,
+                threadType: DQTYPE_THREAD_CURRENT,
+                apartmentType: DQTAT_COM_STA,
+            })?
+        };
+        let gfx = Gfx::new()?.with_error_handler(|_| {
+            ERRORS.fetch_add(1, Ordering::Relaxed);
+        });
+        gfx.check_device()?;
+        // Synthetic loss at the drawing boundary; the real software device
+        // remains usable, allowing us to verify EndDraw ran despite the error.
+        let failed = gfx.draw_surface(2, 2, |_| {
+            Err(windows::core::Error::from_hresult(D2DERR_RECREATE_TARGET).into())
+        });
+        assert!(failed.is_err());
+        assert_eq!(ERRORS.load(Ordering::Relaxed), 1);
+        gfx.draw_surface(2, 2, |_| Ok(()))?;
+        gfx.check_device()?;
+        Ok(())
+    }
+}
+
+/// Foreground color of menu bar content, by theme.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Ink {
+    /// Dark content for a light bar.
+    Dark,
+    /// Light content for a dark bar.
+    Light,
+}
+
+impl Ink {
+    fn color(self) -> D2D1_COLOR_F {
+        match self {
+            Self::Dark => rgb(0.0, 0.0, 0.0, 0.86),
+            Self::Light => rgb(1.0, 1.0, 1.0, 0.94),
+        }
+    }
+
+    fn faded(self) -> D2D1_COLOR_F {
+        match self {
+            Self::Dark => rgb(0.0, 0.0, 0.0, 0.5),
+            Self::Light => rgb(1.0, 1.0, 1.0, 0.55),
+        }
+    }
+}
