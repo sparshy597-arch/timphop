@@ -214,3 +214,44 @@ fn export_mascot_workout_frames() -> Result<()> {
                     }
                 }
                 for y in 0..tile_h {
+                    let from = (((y + 26) * size.width + pet as u32 * 144 + 22) * 4) as usize;
+                    let to = (((index / columns * tile_h + y) * atlas_w + index % columns * tile_w)
+                        * 4) as usize;
+                    atlas[to..to + (tile_w * 4) as usize]
+                        .copy_from_slice(&rgba[from..from + (tile_w * 4) as usize]);
+                }
+            }
+            let file = std::fs::File::create(output.join(format!("frame-{index:03}.png")))?;
+            let mut encoder = png::Encoder::new(file, size.width, size.height);
+            encoder.set_color(png::ColorType::Rgba);
+            encoder.set_depth(png::BitDepth::Eight);
+            encoder.write_header()?.write_image_data(&rgba)?;
+        }
+    }
+    use std::fmt::Write;
+    let mut source =
+        String::from("// Generated from the production workout rig and Direct2D painter.\n");
+    let names = ["crab", "cat", "fox", "capybara", "mochi", "girl", "santa"];
+    for (name, rgba) in names.into_iter().zip(atlases) {
+        let mut encoder = png::Encoder::new(
+            std::fs::File::create(assets.join(format!("{name}-workout.png")))?,
+            atlas_w,
+            atlas_h,
+        );
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        encoder.write_header()?.write_image_data(&rgba)?;
+        writeln!(
+            source,
+            "import {name} from \"./assets/mascots/{name}-workout.png\";"
+        )?;
+    }
+    writeln!(
+        source,
+        "\nexport const WORKOUT_ATLAS = {{ columns: {columns}, rows: {rows}, width: {tile_w}, height: {tile_h}, cell: 3, frames: 133, duration: {} }} as const;",
+        workout::DURATION.as_millis()
+    )?;
+    source.push_str("export const WORKOUT_PREVIEWS = { crab, cat, fox, capybara, mochi, girl, santa } as const;\n");
+    std::fs::write(output.join("mascot-workouts.ts"), source)?;
+    Ok(())
+}
