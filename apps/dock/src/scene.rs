@@ -526,3 +526,1131 @@ fn overlay_rect(icon: Rect) -> Rect {
 /// it, as macOS draws a download's.
 fn progress_rect(icon: Rect, scale: f32) -> Rect {
     let width = icon.width * 0.78;
+    let height = (icon.height * 0.1)
+        .clamp(3.0 * scale, 8.0 * scale)
+        .min(icon.height * 0.2);
+    Rect {
+        x: icon.x + (icon.width - width) / 2.0,
+        y: icon.y + icon.height * 0.92 - height,
+        width,
+        height,
+    }
+}
+
+/// The colours of the taskbar's own progress bars: green while working,
+/// yellow when paused, red on an error.
+fn progress_color(state: ProgressState) -> Color {
+    match state {
+        ProgressState::Normal | ProgressState::Indeterminate => rgba(52, 199, 89, 255),
+        ProgressState::Paused => rgba(255, 204, 0, 255),
+        ProgressState::Error => rgba(255, 69, 58, 255),
+    }
+}
+
+/// How long an indeterminate bar takes to fade out and back.
+const BUSY_PULSE: TimeSpan = TimeSpan {
+    Duration: 14_000_000,
+};
+
+/// An app's progress bar on its icon (see `overlays`): a dark track with a
+/// coloured fill. An indeterminate bar is full and pulses; the compositor
+/// runs that animation, so it costs the dock no frames.
+struct ProgressBar {
+    shown: Progress,
+    visual: ContainerVisual,
+    /// Rounds the bar's ends; sized with it.
+    clip: CompositionRoundedRectangleGeometry,
+    fill: SpriteVisual,
+}
+
+impl ProgressBar {
+    fn new(gfx: &Gfx, progress: Progress) -> Result<Self> {
+        let c = &gfx.compositor;
+        let visual = c.CreateContainerVisual()?;
+        let clip = c.CreateRoundedRectangleGeometry()?;
+        visual.SetClip(&c.CreateGeometricClipWithGeometry(&clip)?)?;
+        let track = c.CreateSpriteVisual()?;
+        track.SetBrush(&c.CreateColorBrushWithColor(rgba(24, 24, 26, 175))?)?;
+        track.SetRelativeSizeAdjustment(v2(1.0, 1.0))?;
+        let fill = c.CreateSpriteVisual()?;
+        let children = visual.Children()?;
+        children.InsertAtTop(&track)?;
+        children.InsertAtTop(&fill)?;
+        let bar = Self {
+            shown: progress,
+            visual,
+            clip,
+            fill,
+        };
+        bar.paint(gfx, progress, None)?;
+        Ok(bar)
+    }
+
+    /// Shows `progress`; a repeated value changes nothing.
+    fn show(&mut self, gfx: &Gfx, progress: Progress) -> Result<()> {
+        if progress != self.shown {
+            self.paint(gfx, progress, Some(self.shown))?;
+            self.shown = progress;
+        }
+        Ok(())
+    }
+
+    fn paint(&self, gfx: &Gfx, progress: Progress, before: Option<Progress>) -> Result<()> {
+        let busy = progress.state == ProgressState::Indeterminate;
+        if before.map(|before| before.state) != Some(progress.state) {
+            let c = &gfx.compositor;
+            self.fill
+                .SetBrush(&c.CreateColorBrushWithColor(progress_color(progress.state))?)?;
+            self.fill.StopAnimation(h!("Opacity"))?;
+            self.fill.SetOpacity(1.0)?;
+            if busy {
+                let pulse = c.CreateScalarKeyFrameAnimation()?;
+                pulse.InsertKeyFrame(0.0, 1.0)?;
+                pulse.InsertKeyFrame(0.5, 0.35)?;
+                pulse.InsertKeyFrame(1.0, 1.0)?;
+                pulse.SetDuration(BUSY_PULSE)?;
+                pulse.SetIterationBehavior(AnimationIterationBehavior::Forever)?;
+                self.fill.StartAnimation(h!("Opacity"), &pulse)?;
+            }
+        }
+        let done = if busy {
+            1.0
+        } else {
+            progress.fraction.clamp(0.0, 1.0)
+        };
+        self.fill.SetRelativeSizeAdjustment(v2(done, 1.0))?;
+        Ok(())
+    }
+
+    fn place(&self, icon: Rect, scale: f32, opacity: f32, snap: bool) -> Result<()> {
+        let rect = progress_rect(icon, scale);
+        let fit = |value: f32| if snap { value.round() } else { value };
+        let size = v2(fit(rect.width), fit(rect.height));
+        self.visual.SetOffset(v3(fit(rect.x), fit(rect.y)))?;
+        self.visual.SetSize(size)?;
+        self.clip.SetSize(size)?;
+        self.clip.SetCornerRadius(v2(size.Y / 2.0, size.Y / 2.0))?;
+        self.visual.SetOpacity(opacity)?;
+        Ok(())
+    }
+}
+
+fn attention_rect(icon: Rect, scale: f32) -> Rect {
+    let side = (icon.width * 0.25)
+        .clamp(8.0 * scale, 14.0 * scale)
+        .min(icon.width.min(icon.height) * 0.45);
+    let inset = scale.min((icon.width - side) / 2.0).max(0.0);
+    Rect {
+        x: icon.x + icon.width - side - inset,
+        y: icon.y + inset,
+        width: side,
+        height: side,
+    }
+}
+
+#[cfg(test)]
+mod attention_tests {
+    use super::*;
+    use timphop_core::{
+        layout::{Metrics, layout},
+        magnify::{Magnifier, magnify},
+    };
+
+    #[test]
+    fn attention_stays_inside_small_magnified_and_high_dpi_icons() {
+        for scale in [1.0, 1.25, 1.5, 2.0, 3.0] {
+            for width in [16.0, 32.0, 48.0, 96.0] {
+                let icon = Rect {
+                    x: 17.0,
+                    y: -32.0,
+                    width: width * scale,
+                    height: width * scale,
+                };
+                let overlay = overlay_rect(icon);
+                assert!(
+                    overlay.width > 0.0 && overlay.x + overlay.width > icon.x + icon.width * 0.8
+                );
+                assert!(overlay.y <= icon.y && overlay.y + overlay.height > icon.y);
+                let badge = attention_rect(icon, scale);
+                assert!(badge.x >= icon.x && badge.y >= icon.y);
+                assert!(badge.x + badge.width <= icon.x + icon.width);
+                assert!(badge.y + badge.height <= icon.y + icon.height);
+                assert!(badge.width > 0.0);
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "Requires Windows desktop composition"]
+    fn windows_app_badges_show_counts_and_dots_at_the_icons_corner() -> Result<()> {
+        use timphop_shell::app_badges::Badge;
+        use windows::Win32::System::WinRT::{
+            CreateDispatcherQueueController, DQTAT_COM_STA, DQTYPE_THREAD_CURRENT,
+            DispatcherQueueOptions,
+        };
+        let _queue = unsafe {
+            CreateDispatcherQueueController(DispatcherQueueOptions {
+                dwSize: size_of::<DispatcherQueueOptions>() as u32,
+                threadType: DQTYPE_THREAD_CURRENT,
+                apartmentType: DQTAT_COM_STA,
+            })?
+        };
+        let gfx = Gfx::new()?;
+        let scale = 1.25;
+        let layout = layout(
+            &[ItemKind::Icon, ItemKind::Icon],
+            &Metrics::DEFAULT.scaled(scale),
+        );
+        let contents = [SlotContent::default(); 2];
+        let mut scene = Scene::build(
+            &gfx,
+            &SceneInput {
+                layout: &layout,
+                contents: &contents,
+                theme: Theme::new(Look {
+                    material: crate::appearance::Material::Standard,
+                    light: true,
+                    glass: Glass::Blurred,
+                }),
+                scale,
+                frame: DockFrame::new(DockEdge::Bottom, (0.0, 0.0), layout.height),
+                remove_label: None,
+            },
+        )?;
+        let visual = |scene: &Scene, index: usize| {
+            scene.counts[index]
+                .as_ref()
+                .map(|(_, visual, aspect)| (visual.clone(), *aspect))
+        };
+        scene.set_counts(&gfx, [Some(Badge::Count(7)), Some(Badge::Dot)].into_iter())?;
+        let (seven, round) = visual(&scene, 0).ok_or_else(|| anyhow::anyhow!("no count"))?;
+        let (_, dot) = visual(&scene, 1).ok_or_else(|| anyhow::anyhow!("no dot"))?;
+        // One digit and a dot are circles.
+        assert!((round - 1.0).abs() < 0.01 && (dot - 1.0).abs() < 0.01);
+        // The same badge keeps its visual; another count makes a new one,
+        // wider for more digits.
+        scene.set_counts(&gfx, [Some(Badge::Count(7)), Some(Badge::Dot)].into_iter())?;
+        assert!(visual(&scene, 0).is_some_and(|(kept, _)| kept == seven));
+        scene.set_counts(
+            &gfx,
+            [Some(Badge::Count(128)), Some(Badge::Dot)].into_iter(),
+        )?;
+        let (many, wide) = visual(&scene, 0).ok_or_else(|| anyhow::anyhow!("no count"))?;
+        assert!(many != seven && wide > 1.3);
+        let state = magnify(
+            &layout,
+            24.0 * scale,
+            1.0,
+            &Magnifier {
+                range: 144.0 * scale,
+                max_scale: 1.6,
+            },
+        );
+        scene.apply(&Frame {
+            state: &state,
+            hovered: None,
+            lifts: &[0.0, 0.0],
+            drag: None,
+            target: None,
+            slide: 0.0,
+            snap: true,
+        })?;
+        // At the icon's top right, ending where an overlay would.
+        let icon = state.rects[0];
+        let corner = overlay_rect(icon);
+        let (size, offset) = (many.Size()?, many.Offset()?);
+        assert!(size.Y > 0.0 && size.X > size.Y);
+        assert!((offset.X + size.X - (corner.x + corner.width)).abs() <= 1.0);
+        assert!(offset.Y <= icon.y + 1.0);
+        scene.set_counts(&gfx, [None, None].into_iter())?;
+        assert!(scene.counts.iter().all(Option::is_none));
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "Requires Windows desktop composition"]
+    fn native_app_overlays_keep_their_visual_follow_the_icon_and_go() -> Result<()> {
+        use windows::Win32::System::WinRT::{
+            CreateDispatcherQueueController, DQTAT_COM_STA, DQTYPE_THREAD_CURRENT,
+            DispatcherQueueOptions,
+        };
+        let _queue = unsafe {
+            CreateDispatcherQueueController(DispatcherQueueOptions {
+                dwSize: size_of::<DispatcherQueueOptions>() as u32,
+                threadType: DQTYPE_THREAD_CURRENT,
+                apartmentType: DQTAT_COM_STA,
+            })?
+        };
+        let gfx = Gfx::new()?;
+        let scale = 1.25;
+        let layout = layout(
+            &[ItemKind::Icon, ItemKind::Icon],
+            &Metrics::DEFAULT.scaled(scale),
+        );
+        let contents = [SlotContent::default(); 2];
+        let mut scene = Scene::build(
+            &gfx,
+            &SceneInput {
+                layout: &layout,
+                contents: &contents,
+                theme: Theme::new(Look {
+                    material: crate::appearance::Material::Standard,
+                    light: true,
+                    glass: Glass::Blurred,
+                }),
+                scale,
+                frame: DockFrame::new(DockEdge::Bottom, (0.0, 0.0), layout.height),
+                remove_label: None,
+            },
+        )?;
+        let root = scene.root.clone();
+        // A red dot with an unread count, as Slack sends it.
+        let image = Rc::new(IconImage {
+            width: 16,
+            height: 16,
+            bgra: [60u8, 59, 255, 255].repeat(256),
+        });
+        scene.set_overlays(&gfx, [Some(image.clone()), None].into_iter())?;
+        let visual = scene.overlays[0]
+            .as_ref()
+            .map(|(_, visual)| visual.clone())
+            .ok_or_else(|| anyhow::anyhow!("missing overlay"))?;
+        assert!(scene.overlays[1].is_none());
+        // The same image again keeps its visual.
+        scene.set_overlays(&gfx, [Some(image), None].into_iter())?;
+        assert!(
+            scene.overlays[0]
+                .as_ref()
+                .is_some_and(|(_, kept)| *kept == visual)
+        );
+        let state = magnify(
+            &layout,
+            24.0 * scale,
+            1.0,
+            &Magnifier {
+                range: 144.0 * scale,
+                max_scale: 1.6,
+            },
+        );
+        scene.apply(&Frame {
+            state: &state,
+            hovered: None,
+            lifts: &[0.0, 0.0],
+            drag: None,
+            target: None,
+            slide: 0.0,
+            snap: true,
+        })?;
+        let icon = state.rects[0];
+        assert!(visual.Size()?.X > 0.0);
+        assert!(visual.Offset()?.X > icon.x);
+        scene.set_overlays(&gfx, [None, None].into_iter())?;
+        assert!(scene.overlays.iter().all(Option::is_none));
+        assert!(scene.root == root);
+        Ok(())
+    }
+
+    #[test]
+    fn progress_bars_sit_inside_the_bottom_of_small_magnified_and_high_dpi_icons() {
+        for (side, scale) in [(24.0, 1.0), (48.0, 1.0), (77.0, 1.6), (40.0, 2.5)] {
+            let icon = Rect {
+                x: 10.0,
+                y: 5.0,
+                width: side,
+                height: side,
+            };
+            let bar = progress_rect(icon, scale);
+            assert!(bar.x >= icon.x && bar.x + bar.width <= icon.x + icon.width);
+            assert!(bar.y >= icon.y + icon.height / 2.0, "in the lower half");
+            assert!(bar.y + bar.height <= icon.y + icon.height);
+            assert!(bar.height >= 2.0 && bar.height <= 8.0 * scale);
+            assert!(bar.width > bar.height * 4.0, "reads as a bar");
+        }
+    }
+
+    #[test]
+    fn open_app_indicators_keep_clear_of_icons_and_rim_in_compact_and_shrunk_docks() {
+        use timphop_config::DockDensity;
+
+        let densities = [
+            DockDensity::Compact,
+            DockDensity::Normal,
+            DockDensity::Spacious,
+        ];
+        for scale in [1.0_f32, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0] {
+            let dot_size = indicator_size(scale);
+            let gutter = indicator_gutter(scale);
+            let stroke = scale.max(1.0);
+            for icon_size in [24.0_f32, 32.0, 45.0, 47.0, 48.0, 64.0, 96.0] {
+                let mut heights = Vec::new();
+                for density in densities {
+                    let (gap, padding) = density.spacing();
+                    for shrink in [1.0_f32, 0.72] {
+                        let mut metrics = Metrics {
+                            icon: icon_size,
+                            gap,
+                            padding,
+                            ..Metrics::DEFAULT
+                        }
+                        .scaled(scale * shrink);
+                        metrics.edge_padding = gutter;
+                        let mut dock = layout(&[ItemKind::Icon; 3], &metrics);
+                        dock.height = dock.height.round();
+                        if shrink == 1.0 {
+                            heights.push(dock.height);
+                        }
+
+                        let dot_v = indicator_y(dock.height, scale);
+                        for edge in [DockEdge::Bottom, DockEdge::Left, DockEdge::Right] {
+                            let frame = DockFrame::new(edge, (100.0, 200.0), dock.height);
+                            let slot = dock.slots[0].rect;
+                            let icon = frame.rect(slot);
+                            let dot = frame.rect(Rect {
+                                x: slot.x + (slot.width - dot_size) / 2.0,
+                                y: dot_v,
+                                width: dot_size,
+                                height: dot_size,
+                            });
+                            let plate = frame.rect(Rect {
+                                x: 0.0,
+                                y: 0.0,
+                                width: dock.width.round(),
+                                height: dock.height,
+                            });
+
+                            let (icon_to_dot, dot_to_outer) = match edge {
+                                DockEdge::Bottom => (
+                                    dot.y.round() - (icon.y.round() + icon.height.round()),
+                                    (plate.y + plate.height) - (dot.y.round() + dot_size),
+                                ),
+                                DockEdge::Left => (
+                                    icon.x.round() - (dot.x.round() + dot_size),
+                                    dot.x.round() - plate.x,
+                                ),
+                                DockEdge::Right => (
+                                    dot.x.round() - (icon.x.round() + icon.width.round()),
+                                    (plate.x + plate.width) - (dot.x.round() + dot_size),
+                                ),
+                            };
+                            assert!(
+                                icon_to_dot >= (2.0 * scale).floor().max(2.0),
+                                "dot crowded icon ({icon_to_dot}px) for {density:?} {edge:?} scale={scale} icon={icon_size} shrink={shrink}"
+                            );
+                            assert!(
+                                dot_to_outer >= stroke,
+                                "dot overlapped dock rim ({dot_to_outer}px < {stroke}px) for {density:?} {edge:?} scale={scale}"
+                            );
+                        }
+                    }
+                }
+                assert!(
+                    heights[0] < heights[1] && heights[1] < heights[2],
+                    "compact should stay shorter than normal and spacious: {heights:?} (scale={scale}, icon={icon_size})"
+                );
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "Requires Windows desktop composition"]
+    fn progress_bars_keep_their_visual_follow_the_icon_and_go() -> Result<()> {
+        use timphop_shell::taskband::{Progress, ProgressState};
+        use windows::Win32::System::WinRT::{
+            CreateDispatcherQueueController, DQTAT_COM_STA, DQTYPE_THREAD_CURRENT,
+            DispatcherQueueOptions,
+        };
+        let _queue = unsafe {
+            CreateDispatcherQueueController(DispatcherQueueOptions {
+                dwSize: size_of::<DispatcherQueueOptions>() as u32,
+                threadType: DQTYPE_THREAD_CURRENT,
+                apartmentType: DQTAT_COM_STA,
+            })?
+        };
+        let gfx = Gfx::new()?;
+        let scale = 1.25;
+        let layout = layout(
+            &[ItemKind::Icon, ItemKind::Icon],
+            &Metrics::DEFAULT.scaled(scale),
+        );
+        let contents = [SlotContent::default(); 2];
+        let mut scene = Scene::build(
+            &gfx,
+            &SceneInput {
+                layout: &layout,
+                contents: &contents,
+                theme: Theme::new(Look {
+                    material: crate::appearance::Material::Standard,
+                    light: true,
+                    glass: Glass::Blurred,
+                }),
+                scale,
+                frame: DockFrame::new(DockEdge::Bottom, (0.0, 0.0), layout.height),
+                remove_label: None,
+            },
+        )?;
+        let downloading = Progress {
+            state: ProgressState::Normal,
+            fraction: 0.4,
+        };
+        scene.set_progress(&gfx, [Some(downloading), None].into_iter())?;
+        let visual = scene.progress[0]
+            .as_ref()
+            .map(|bar| bar.visual.clone())
+            .ok_or_else(|| anyhow::anyhow!("missing progress bar"))?;
+        assert!(scene.progress[1].is_none());
+        assert_eq!(
+            scene.progress[0].as_ref().map(|bar| bar
+                .fill
+                .RelativeSizeAdjustment()
+                .map(|size| size.X)
+                .ok()),
+            Some(Some(0.4))
+        );
+        // More done, then paused: the same visual, redrawn.
+        let paused = Progress {
+            state: ProgressState::Paused,
+            fraction: 0.7,
+        };
+        scene.set_progress(&gfx, [Some(paused), None].into_iter())?;
+        let bar = scene.progress[0]
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("progress bar dropped"))?;
+        assert!(bar.visual == visual);
+        assert_eq!(bar.shown, paused);
+        assert_eq!(bar.fill.RelativeSizeAdjustment()?.X, 0.7);
+        // An indeterminate bar is full.
+        let busy = Progress {
+            state: ProgressState::Indeterminate,
+            fraction: 0.7,
+        };
+        scene.set_progress(&gfx, [Some(busy), None].into_iter())?;
+        assert_eq!(
+            scene.progress[0].as_ref().map(|bar| bar
+                .fill
+                .RelativeSizeAdjustment()
+                .map(|size| size.X)
+                .ok()),
+            Some(Some(1.0))
+        );
+        let state = magnify(
+            &layout,
+            24.0 * scale,
+            1.0,
+            &Magnifier {
+                range: 144.0 * scale,
+                max_scale: 1.6,
+            },
+        );
+        scene.apply(&Frame {
+            state: &state,
+            hovered: None,
+            lifts: &[0.0, 0.0],
+            drag: None,
+            target: None,
+            slide: 0.0,
+            snap: true,
+        })?;
+        let icon = state.rects[0];
+        assert!(visual.Size()?.X > 0.0 && visual.Size()?.X < icon.width);
+        assert!(visual.Offset()?.X > icon.x);
+        assert_eq!(visual.Opacity()?, 1.0);
+        scene.set_progress(&gfx, [None, None].into_iter())?;
+        assert!(scene.progress.iter().all(Option::is_none));
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "Requires Windows desktop composition; creates no visible window"]
+    fn native_attention_badges_reuse_visuals_follow_drag_and_hide_without_rebuilding() -> Result<()>
+    {
+        use windows::Win32::System::WinRT::{
+            CreateDispatcherQueueController, DQTAT_COM_STA, DQTYPE_THREAD_CURRENT,
+            DispatcherQueueOptions,
+        };
+        let _queue = unsafe {
+            CreateDispatcherQueueController(DispatcherQueueOptions {
+                dwSize: size_of::<DispatcherQueueOptions>() as u32,
+                threadType: DQTYPE_THREAD_CURRENT,
+                apartmentType: DQTAT_COM_STA,
+            })?
+        };
+        let gfx = Gfx::new()?;
+        for scale in [1.0, 1.25, 1.5, 2.0] {
+            for (material, light) in crate::appearance::Material::ALL
+                .into_iter()
+                .flat_map(|material| [(material, false), (material, true)])
+            {
+                let layout = layout(
+                    &[ItemKind::Icon, ItemKind::Icon],
+                    &Metrics::DEFAULT.scaled(scale),
+                );
+                let contents = [SlotContent::default(); 2];
+                let mut scene = Scene::build(
+                    &gfx,
+                    &SceneInput {
+                        layout: &layout,
+                        contents: &contents,
+                        theme: Theme::new(Look {
+                            material,
+                            light,
+                            glass: Glass::Blurred,
+                        }),
+                        scale,
+                        frame: DockFrame::new(DockEdge::Bottom, (0.0, 0.0), layout.height),
+                        remove_label: None,
+                    },
+                )?;
+                let root = scene.root.clone();
+                scene.set_attention(&gfx, [true, false].into_iter())?;
+                let visual = scene.attention[0]
+                    .as_ref()
+                    .ok_or_else(|| anyhow::anyhow!("missing badge"))?
+                    .visual
+                    .clone();
+                scene.set_attention(&gfx, [true, false].into_iter())?;
+                assert!(
+                    scene.attention[0]
+                        .as_ref()
+                        .is_some_and(|badge| badge.visual == visual)
+                );
+                assert!(scene.attention[1].is_none());
+                let state = magnify(
+                    &layout,
+                    24.0 * scale,
+                    1.0,
+                    &Magnifier {
+                        range: 144.0 * scale,
+                        max_scale: 1.6,
+                    },
+                );
+                scene.apply(&Frame {
+                    state: &state,
+                    hovered: None,
+                    lifts: &[8.0 * scale, 0.0],
+                    drag: Some(Drag {
+                        index: 0,
+                        center: (80.0 * scale, 20.0 * scale),
+                        removing: false,
+                        ghost: false,
+                    }),
+                    target: None,
+                    slide: 0.0,
+                    snap: false,
+                })?;
+                assert!(visual.IsVisible()?);
+                assert!(visual.Scale()?.X > 0.0);
+                scene.set_attention(&gfx, [false, false].into_iter())?;
+                assert!(!visual.IsVisible()?);
+                assert!(scene.root == root);
+            }
+        }
+        Ok(())
+    }
+}
+
+/// An icon following the cursor while it is dragged.
+#[derive(Clone, Copy)]
+pub struct Drag {
+    pub index: usize,
+    /// Icon center in dock coordinates (along, across the dock).
+    pub center: (f32, f32),
+    /// Released here, the icon would leave the dock.
+    pub removing: bool,
+    /// Taken out of a group: a window of its own follows the pointer (see
+    /// `group_view::DragGhost`), and the slot only shows, faded, where the
+    /// app will land.
+    pub ghost: bool,
+}
+
+/// Everything that changes from one frame to the next.
+pub struct Frame<'a> {
+    pub state: &'a Magnified,
+    pub hovered: Option<usize>,
+    pub lifts: &'a [f32],
+    pub drag: Option<Drag>,
+    /// The icon the dragged app would join in a group if released now.
+    pub target: Option<usize>,
+    /// How far the whole dock has slid toward the screen edge (auto-hide),
+    /// in pixels.
+    pub slide: f32,
+    /// Align to whole pixels; only at rest, where sharpness matters.
+    pub snap: bool,
+}
+
+struct Label {
+    visual: SpriteVisual,
+    width: f32,
+    height: f32,
+}
+
+impl Label {
+    fn new(c: &windows::UI::Composition::Compositor, brush: &LabelBrush) -> Result<Self> {
+        let visual = c.CreateSpriteVisual()?;
+        visual.SetSize(v2(brush.width, brush.height))?;
+        visual.SetBrush(&brush.brush)?;
+        visual.SetIsVisible(false)?;
+        Ok(Self {
+            visual,
+            width: brush.width,
+            height: brush.height,
+        })
+    }
+}
+
+pub struct Scene {
+    pub root: ContainerVisual,
+    frame: DockFrame,
+    height: f32,
+    stroke: f32,
+    label_gap: f32,
+    indicator_size: f32,
+    indicator_y: f32,
+    frames: [Visual; 3],
+    outline: CompositionRoundedRectangleGeometry,
+    rim_geometry: CompositionRoundedRectangleGeometry,
+    content: ContainerVisual,
+    /// Frame drawn around the icon a dragged app would join.
+    merge: ShapeVisual,
+    merge_geometry: CompositionRoundedRectangleGeometry,
+    merge_stroke: f32,
+    /// The slot brought to the front for the current drag, so it passes
+    /// over the icons it is dropped on.
+    raised: Cell<Option<usize>>,
+    slots: Vec<SpriteVisual>,
+    badges: Vec<Option<SpriteVisual>>,
+    attention: Vec<Option<AttentionBadge>>,
+    /// Each app's own overlay icon, from its taskbar button, and the image
+    /// it shows (see `overlays`).
+    overlays: Vec<Option<(Rc<IconImage>, SpriteVisual)>>,
+    /// Each app's notification badge (issue #74): what it shows, its visual
+    /// and its width for its height.
+    counts: Vec<Option<(Badge, SpriteVisual, f32)>>,
+    /// Each app's progress bar, from its taskbar button.
+    progress: Vec<Option<ProgressBar>>,
+    attention_theme: Theme,
+    scale: f32,
+    indicators: Vec<Option<ShapeVisual>>,
+    labels: Vec<Option<Label>>,
+    remove_label: Option<Label>,
+}
+
+impl Scene {
+    /// Where the slot is drawn now, along the dock, in dock coordinates.
+    pub fn slot_along(&self, index: usize) -> Option<f32> {
+        let offset = self.slots.get(index)?.Offset().ok()?;
+        let size = self.slots.get(index)?.Size().ok()?;
+        // The box's top-left maps from a different dock corner on each edge;
+        // its centre maps from its centre on all of them.
+        let (along, _) = self
+            .frame
+            .to_dock(offset.X + size.X / 2.0, offset.Y + size.Y / 2.0);
+        let length = if self.frame.edge.is_vertical() {
+            size.Y
+        } else {
+            size.X
+        };
+        Some(along - length / 2.0)
+    }
+
+    pub fn build(gfx: &Gfx, input: &SceneInput<'_>) -> Result<Self> {
+        let c = &gfx.compositor;
+        let SceneInput {
+            layout,
+            theme,
+            scale,
+            frame,
+            ..
+        } = *input;
+        let radius = layout.height * 0.36;
+
+        let root = c.CreateContainerVisual()?;
+        root.SetRelativeSizeAdjustment(v2(1.0, 1.0))?;
+        let layers = root.Children()?;
+
+        let shadow = c.CreateDropShadow()?;
+        let mask = c.CreateNineGridBrush()?;
+        mask.SetSource(&gfx.rounded_mask(radius)?)?;
+        mask.SetInsets(radius.ceil() + 1.0)?;
+        shadow.SetMask(&mask)?;
+        shadow.SetBlurRadius(22.0 * scale)?;
+        shadow.SetOffset(v3(0.0, 8.0 * scale))?;
+        shadow.SetColor(theme.shadow)?;
+        let shadow_host = c.CreateSpriteVisual()?;
+        shadow_host.SetShadow(&shadow)?;
+        layers.InsertAtTop(&shadow_host)?;
+
+        let stroke = scale.max(1.0);
+        let GlassSurface {
+            glass,
+            outline,
+            rim,
+            rim_geometry,
+        } = GlassSurface::build(gfx, theme, radius, stroke, frame.edge)?;
+        layers.InsertAtTop(&glass)?;
+        layers.InsertAtTop(&rim)?;
+
+        // Children are placed in window coordinates through `frame`.
+        let content = c.CreateContainerVisual()?;
+        let children = content.Children()?;
+        let indicator_size = indicator_size(scale);
+        let dot = c.CreateEllipseGeometry()?;
+        dot.SetCenter(v2(indicator_size / 2.0, indicator_size / 2.0))?;
+        dot.SetRadius(v2(indicator_size / 2.0, indicator_size / 2.0))?;
+        let dot_brush = c.CreateColorBrushWithColor(theme.indicator)?;
+
+        // Below the icons: it frames the one under the dragged app.
+        let merge_stroke = (2.0 * scale).max(1.0);
+        let merge_geometry = c.CreateRoundedRectangleGeometry()?;
+        merge_geometry.SetOffset(v2(merge_stroke / 2.0, merge_stroke / 2.0))?;
+        let merge_shape = c.CreateSpriteShapeWithGeometry(&merge_geometry)?;
+        merge_shape.SetFillBrush(&c.CreateColorBrushWithColor(theme.merge_fill())?)?;
+        merge_shape.SetStrokeBrush(&c.CreateColorBrushWithColor(MERGE_ACCENT)?)?;
+        merge_shape.SetStrokeThickness(merge_stroke)?;
+        let merge = c.CreateShapeVisual()?;
+        merge.Shapes()?.Append(&merge_shape)?;
+        merge.SetIsVisible(false)?;
+        children.InsertAtTop(&merge)?;
+
+        let mut slots = Vec::with_capacity(layout.slots.len());
+        let mut badges = Vec::with_capacity(layout.slots.len());
+        let mut indicators = Vec::with_capacity(layout.slots.len());
+        let mut labels = Vec::with_capacity(layout.slots.len());
+        for (slot, item) in layout.slots.iter().zip(input.contents) {
+            let visual = c.CreateSpriteVisual()?;
+            match (slot.kind, item.icon) {
+                (ItemKind::Separator, _) => {
+                    visual.SetBrush(&c.CreateColorBrushWithColor(theme.separator)?)?;
+                }
+                (ItemKind::Icon, Some(icon)) => visual.SetBrush(icon)?,
+                (ItemKind::Icon, None) => {}
+            }
+            children.InsertAtTop(&visual)?;
+            slots.push(visual);
+            badges.push(match item.badge {
+                Some(brush) => {
+                    let badge = c.CreateSpriteVisual()?;
+                    badge.SetBrush(brush)?;
+                    children.InsertAtTop(&badge)?;
+                    Some(badge)
+                }
+                None => None,
+            });
+
+            indicators.push(if item.running {
+                let shape = c.CreateSpriteShapeWithGeometry(&dot)?;
+                shape.SetFillBrush(&dot_brush)?;
+                let visual = c.CreateShapeVisual()?;
+                visual.SetSize(v2(indicator_size, indicator_size))?;
+                visual.Shapes()?.Append(&shape)?;
+                children.InsertAtTop(&visual)?;
+                Some(visual)
+            } else {
+                None
+            });
+
+            labels.push(item.label.map(|label| Label::new(c, label)).transpose()?);
+        }
+
+        let remove_label = input
+            .remove_label
+            .map(|label| Label::new(c, label))
+            .transpose()?;
+        for label in labels.iter().flatten().chain(&remove_label) {
+            children.InsertAtTop(&label.visual)?;
+        }
+        layers.InsertAtTop(&content)?;
+
+        Ok(Self {
+            root,
+            frame,
+            height: layout.height,
+            stroke,
+            label_gap: 8.0 * scale,
+            indicator_size,
+            indicator_y: indicator_y(layout.height, scale),
+            frames: [shadow_host.cast()?, glass.cast()?, rim.cast()?],
+            outline,
+            rim_geometry,
+            content,
+            merge,
+            merge_geometry,
+            merge_stroke,
+            raised: Cell::new(None),
+            slots,
+            badges,
+            attention: (0..layout.slots.len()).map(|_| None).collect(),
+            overlays: (0..layout.slots.len()).map(|_| None).collect(),
+            counts: (0..layout.slots.len()).map(|_| None).collect(),
+            progress: (0..layout.slots.len()).map(|_| None).collect(),
+            attention_theme: theme,
+            scale,
+            indicators,
+            labels,
+            remove_label,
+        })
+    }
+
+    /// Changes only badge visuals: notifications never rebuild the layout or
+    /// close an open window picker. Repeated events reuse the same visual.
+    /// Shows each app's own overlay icon, as its taskbar button would. Only
+    /// these visuals change; an unchanged image keeps its visual.
+    pub fn set_overlays(
+        &mut self,
+        gfx: &Gfx,
+        images: impl Iterator<Item = Option<Rc<IconImage>>>,
+    ) -> Result<()> {
+        for (slot, image) in self.overlays.iter_mut().zip(images) {
+            let same = match (slot.as_ref(), image.as_ref()) {
+                (Some((old, _)), Some(new)) => Rc::ptr_eq(old, new),
+                (None, None) => true,
+                _ => false,
+            };
+            if same {
+                continue;
+            }
+            if let Some((_, visual)) = slot.take() {
+                self.content.Children()?.Remove(&visual)?;
+            }
+            if let Some(image) = image {
+                let c = &gfx.compositor;
+                let brush = c.CreateSurfaceBrushWithSurface(&gfx.image_surface(&image)?)?;
+                brush.SetStretch(CompositionStretch::Uniform)?;
+                let visual = c.CreateSpriteVisual()?;
+                visual.SetBrush(&brush)?;
+                self.content.Children()?.InsertAtTop(&visual)?;
+                *slot = Some((image, visual));
+            }
+        }
+        Ok(())
+    }
+
+    /// Each slot's notification badge, if any (issue #74). A visual is made
+    /// only when what it shows changes.
+    pub fn set_counts(
+        &mut self,
+        gfx: &Gfx,
+        badges: impl Iterator<Item = Option<Badge>>,
+    ) -> Result<()> {
+        for (slot, badge) in self.counts.iter_mut().zip(badges) {
+            if slot.as_ref().map(|(shown, _, _)| *shown) == badge {
+                continue;
+            }
+            if let Some((_, visual, _)) = slot.take() {
+                self.content.Children()?.Remove(&visual)?;
+            }
+            if let Some(badge) = badge {
+                let drawn = gfx.badge_brush(&badge.text(), self.attention_theme.light)?;
+                drawn.brush.SetStretch(CompositionStretch::Fill)?;
+                let visual = gfx.compositor.CreateSpriteVisual()?;
+                visual.SetBrush(&drawn.brush)?;
+                self.content.Children()?.InsertAtTop(&visual)?;
+                *slot = Some((badge, visual, drawn.width / drawn.height));
+            }
+        }
+        Ok(())
+    }
+
+    /// Each slot's progress bar, if any. A bar keeps its visual while it
+    /// shows; only what changed is redrawn.
+    pub fn set_progress(
+        &mut self,
+        gfx: &Gfx,
+        bars: impl Iterator<Item = Option<Progress>>,
+    ) -> Result<()> {
+        for (slot, progress) in self.progress.iter_mut().zip(bars) {
+            match (slot.as_mut(), progress) {
+                (Some(bar), Some(progress)) => bar.show(gfx, progress)?,
+                (None, Some(progress)) => {
+                    let bar = ProgressBar::new(gfx, progress)?;
+                    // Hidden until the next frame places it.
+                    bar.visual.SetOpacity(0.0)?;
+                    self.content.Children()?.InsertAtTop(&bar.visual)?;
+                    *slot = Some(bar);
+                }
+                (Some(_), None) => {
+                    if let Some(bar) = slot.take() {
+                        self.content.Children()?.Remove(&bar.visual)?;
+                    }
+                }
+                (None, None) => {}
+            }
+        }
+        Ok(())
+    }
+
+    pub fn set_attention(&mut self, gfx: &Gfx, pending: impl Iterator<Item = bool>) -> Result<()> {
+        for (notice, on) in self.attention.iter_mut().zip(pending) {
+            if on && notice.is_none() {
+                let badge = AttentionBadge::new(gfx, self.attention_theme)?;
+                self.content.Children()?.InsertAtTop(&badge.visual)?;
+                *notice = Some(badge);
+            }
+            if let Some(badge) = notice {
+                badge.set_visible(on)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// - `lifts`: how far each slot rises above its resting position (bounce).
+    /// - `snap`: whether to align to pixels. Used at rest for sharpness; fractional
+    ///   positions are retained during movement for smooth animation.
+    pub fn apply(&self, frame: &Frame<'_>) -> Result<()> {
+        let Frame {
+            state,
+            hovered,
+            lifts,
+            drag,
+            target,
+            slide,
+            snap,
+        } = *frame;
+        let fit = |value: f32| if snap { value.round() } else { value };
+        let place = |rect: Rect| self.frame.rect(rect);
+        let (slide_x, slide_y) = self.frame.outward(slide);
+        self.root.SetOffset(v3(slide_x, slide_y))?;
+        self.raise(drag.map(|drag| drag.index))?;
+        self.place_merge(target.and_then(|index| {
+            Some((
+                *state.rects.get(index)?,
+                lifts.get(index).copied().unwrap_or(0.0),
+            ))
+        }))?;
+
+        let plate = place(Rect {
+            x: fit(state.left),
+            y: 0.0,
+            width: fit(state.right - state.left),
+            height: self.height,
+        });
+        let size = v2(plate.width, plate.height);
+        let offset = v3(plate.x, plate.y);
+        for frame in &self.frames {
+            frame.SetSize(size)?;
+            frame.SetOffset(offset)?;
+        }
+        self.outline.SetSize(size)?;
+        self.rim_geometry
+            .SetSize(v2(size.X - self.stroke, size.Y - self.stroke))?;
+
+        for (index, rect) in state.rects.iter().enumerate() {
+            let Rect {
+                x,
+                y,
+                width,
+                height,
+            } = *rect;
+            let dragged = drag.filter(|drag| drag.index == index);
+            let (x, y) = match dragged.filter(|drag| !drag.ghost) {
+                Some(drag) => (drag.center.0 - width / 2.0, drag.center.1 - height / 2.0),
+                None => (x, y - lifts.get(index).copied().unwrap_or(0.0)),
+            };
+            // In dock coordinates up to here; from here on, in the window.
+            let dot = place(Rect {
+                x: x + (width - self.indicator_size) / 2.0,
+                y: self.indicator_y,
+                width: self.indicator_size,
+                height: self.indicator_size,
+            });
+            let Rect {
+                x,
+                y,
+                width,
+                height,
+            } = place(Rect {
+                x,
+                y,
+                width,
+                height,
+            });
+
+            if let Some(visual) = self.slots.get(index) {
+                visual.SetOffset(v3(fit(x), fit(y)))?;
+                visual.SetSize(v2(fit(width), fit(height)))?;
+                let opacity = match dragged {
+                    Some(drag) if drag.removing => 0.55,
+                    Some(drag) if drag.ghost => 0.35,
+                    _ => 1.0,
+                };
+                visual.SetOpacity(opacity)?;
+            }
+            if let Some(Some(badge)) = self.badges.get(index) {
+                let side = width * BADGE_SIZE;
+                badge.SetSize(v2(fit(side), fit(side)))?;
+                badge.SetOffset(v3(
+                    fit(x + width - side * BADGE_INSIDE),
+                    fit(y + height - side * BADGE_INSIDE),
+                ))?;
+            }
+            if let Some(Some((_, overlay))) = self.overlays.get(index) {
+                let badge = overlay_rect(Rect {
+                    x,
+                    y,
+                    width,
+                    height,
+                });
+                overlay.SetSize(v2(fit(badge.width), fit(badge.height)))?;
+                overlay.SetOffset(v3(fit(badge.x), fit(badge.y)))?;
+                overlay.SetOpacity(if dragged.is_some_and(|drag| drag.ghost) {
+                    0.35
+                } else if dragged.is_some_and(|drag| drag.removing) {
+                    0.55
+                } else {
+                    1.0
+                })?;
+            }
+            if let Some(Some((_, count, aspect))) = self.counts.get(index) {
+                // Where an overlay would go, as tall; a longer count grows
+                // to the left from the same right edge.
+                let corner = overlay_rect(Rect {
+                    x,
+                    y,
+                    width,
+                    height,
+                });
+                let wide = corner.height * aspect;
+                count.SetSize(v2(fit(wide), fit(corner.height)))?;
+                count.SetOffset(v3(fit(corner.x + corner.width - wide), fit(corner.y)))?;
+                count.SetOpacity(if dragged.is_some_and(|drag| drag.ghost) {
+                    0.35
+                } else if dragged.is_some_and(|drag| drag.removing) {
+                    0.55
+                } else {
+                    1.0
+                })?;
+            }
+            if let Some(Some(bar)) = self.progress.get(index) {
+                bar.place(
+                    Rect {
+                        x,
+                        y,
+                        width,
+                        height,
+                    },
+                    self.scale,
+                    if dragged.is_some_and(|drag| drag.ghost) {
+                        0.35
+                    } else if dragged.is_some_and(|drag| drag.removing) {
+                        0.55
+                    } else {
+                        1.0
+                    },
+                    snap,
+                )?;
+            }
+            if let Some(Some(notice)) = self.attention.get(index) {
+                notice.place(
+                    Rect {
+                        x,
+                        y,
+                        width,
+                        height,
+                    },
+                    self.scale,
+                    if dragged.is_some_and(|drag| drag.ghost) {
+                        0.35
+                    } else if dragged.is_some_and(|drag| drag.removing) {
+                        0.55
+                    } else {
+                        1.0
+                    },
