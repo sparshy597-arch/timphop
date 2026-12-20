@@ -334,3 +334,164 @@ impl MenuBar {
             .map(|(index, chunk)| match between {
                 Some(between) => {
                     let first = index * per_capsule;
+                    let shown = &groups[first..first + chunk.len()];
+                    (groups_width(shown, between) + px(BUBBLE_USAGE_PADDING + 4.0)).round()
+                }
+                None => px(BUBBLE_USAGE_PADDING + BUBBLE_PROVIDER_WIDTH * chunk.len() as f32),
+            })
+            .collect();
+        // By hand, "between AIs" is also the space between their capsules.
+        let gap = match between {
+            Some(between) if each => between,
+            _ => px(CAPSULE_GAP),
+        };
+        let total = widths.iter().sum::<f32>() + gap * (widths.len() - 1) as f32;
+        let ideal = match look.widgets.usage_position {
+            IslandPosition::Left => room.left,
+            IslandPosition::Center => (width - total) / 2.0,
+            IslandPosition::Right | IslandPosition::Auto => room.right - total,
+        };
+        let island = (self.triggers_span.width() > 0.0).then_some(self.triggers_span);
+        let Some(start) = place_beside(total, room, ideal, island, gap) else {
+            return Ok(());
+        };
+        self.usage_anchors.clear();
+        let mut left = start;
+        for (index, group) in providers.chunks(per_capsule).enumerate() {
+            let span = Span {
+                left,
+                right: left + widths[index],
+            };
+            let geometry = IslandGeometry::new(span, 0.0, look);
+            let (content, height) = bubble_surface(gfx, look, layers, geometry, bar_height)?;
+            let anchors = if let Some(between) = between {
+                let first = index * per_capsule;
+                let shown = &groups[first..first + group.len()];
+                draw_groups(gfx, &content, geometry.width, height, shown, between)?
+            } else if look.widgets.usage_gauge == UsageGauge::Ring {
+                draw_ring_usage(gfx, &content, geometry, height, group)?
+            } else {
+                draw_bubble_usage(gfx, &content, geometry, height, group)?
+            };
+            if each
+                && look.widgets.usage_gauge == UsageGauge::Border
+                && let Some((_, usage, accent)) = group.first()
+            {
+                let percent = usage.main_window().map(|window| window.used_percent);
+                draw_border_gauge(gfx, &content, geometry, height, percent, *accent)?;
+            }
+            self.usage_anchors.extend(
+                anchors
+                    .into_iter()
+                    .map(|(provider, x)| (provider, look.screen.left + (span.left + x) as i32)),
+            );
+            left = span.right + gap;
+        }
+        self.usage_span = Span {
+            left: start,
+            right: start + total,
+        };
+        self.island_hits.push(IslandHit {
+            bounds: (start, 0.0, start + total, bar_height),
+            action: IslandAction::Toggle(Island::Usage),
+        });
+        if look.panel != Some(Island::Usage) {
+            return Ok(());
+        }
+        self.panel_span = panel_span(self.usage_span, width, px(ISLAND_EXPANDED_WIDTH));
+        let geometry = IslandGeometry::new(self.panel_span, bar_height + px(PANEL_GAP), look);
+        let panel_height = px(look.panel_height());
+        let group = gfx.compositor.CreateContainerVisual()?;
+        let content = popup_surface(
+            gfx,
+            look.popup_theme(),
+            &group.Children()?,
+            geometry,
+            panel_height,
+            px(PANEL_RADIUS),
+        )?;
+        self.draw_usage_panel(gfx, &content, geometry, panel_height, look, &providers)?;
+        layers.InsertAtTop(&group)?;
+        self.animate_usage_panel(gfx, look, &group, bar_height)?;
+        self.panel_visual = Some(group);
+        Ok(())
+    }
+
+    fn animate_usage_panel(
+        &self,
+        gfx: &Gfx,
+        look: &Look,
+        group: &ContainerVisual,
+        bar_height: f32,
+    ) -> Result<()> {
+        let previous = self.look.as_ref().and_then(|previous| previous.panel);
+        if previous != look.panel && system::animations_enabled() {
+            let _ = animate_island_enter(
+                gfx,
+                group,
+                (self.panel_span.left + self.panel_span.right) * 0.5,
+                bar_height,
+                (12.0 * look.scale).round(),
+                previous.is_some(),
+            );
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ROOM: Span = Span {
+        left: 100.0,
+        right: 900.0,
+    };
+
+    #[test]
+    fn capsules_take_the_chosen_place_while_it_is_free() {
+        assert_eq!(place_beside(200.0, ROOM, 0.0, None, 6.0), Some(100.0));
+        assert_eq!(place_beside(200.0, ROOM, 2000.0, None, 6.0), Some(700.0));
+        assert_eq!(place_beside(900.0, ROOM, 0.0, None, 6.0), None);
+    }
+
+    #[test]
+    fn capsules_step_beside_the_island_instead_of_covering_it() {
+        let island = Some(Span {
+            left: 400.0,
+            right: 600.0,
+        });
+        assert_eq!(place_beside(100.0, ROOM, 450.0, island, 6.0), Some(294.0));
+        assert_eq!(place_beside(100.0, ROOM, 560.0, island, 6.0), Some(606.0));
+        assert_eq!(place_beside(350.0, ROOM, 450.0, island, 6.0), None);
+    }
+
+    #[test]
+    fn manual_spacing_resize_never_overflows_available_room() {
+        let triggers = [
+            (
+                Island::Music,
+                Some(Span {
+                    left: 100.0,
+                    right: 300.0,
+                }),
+            ),
+            (
+                Island::Usage,
+                Some(Span {
+                    left: 308.0,
+                    right: 450.0,
+                }),
+            ),
+        ];
+        let resized = resize_usage(triggers, 350.0, 400.0);
+        let total = resized[0]
+            .1
+            .zip(resized[1].1)
+            .map(|(music, usage)| usage.right - music.left);
+        assert_eq!(total, Some(400.0));
+
+        let plenty = resize_usage(triggers, 180.0, 600.0);
+        assert_eq!(plenty[1].1.map(Span::width), Some(180.0));
+    }
+}
