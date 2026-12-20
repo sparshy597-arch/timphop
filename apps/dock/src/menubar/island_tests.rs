@@ -1,0 +1,756 @@
+use super::*;
+
+#[test]
+#[ignore = "Native Composition objects only; no visible window, player commands or audio capture"]
+fn native_music_levels_update_existing_bars_without_rebuilding() -> Result<()> {
+    use windows::Win32::System::WinRT::{
+        CreateDispatcherQueueController, DQTAT_COM_STA, DQTYPE_THREAD_CURRENT,
+        DispatcherQueueOptions,
+    };
+    let _queue = unsafe {
+        CreateDispatcherQueueController(DispatcherQueueOptions {
+            dwSize: size_of::<DispatcherQueueOptions>() as u32,
+            threadType: DQTYPE_THREAD_CURRENT,
+            apartmentType: DQTAT_COM_STA,
+        })?
+    };
+    let gfx = Gfx::new()?;
+    for scale in [1.0, 1.25, 1.5, 2.0] {
+        for light in [false, true] {
+            let root = gfx.compositor.CreateContainerVisual()?;
+            let layers = root.Children()?;
+            let bars = island::draw_music_visualizer(
+                &gfx,
+                &layers,
+                IslandGeometry {
+                    left: 0.0,
+                    top: 0.0,
+                    width: 214.0 * scale,
+                    scale,
+                    light,
+                },
+                10.0,
+                28.0 * scale,
+                true,
+            )?;
+            assert_eq!(layers.Count()?, 4);
+            for _ in 0..100 {
+                music_visualizer::paint_levels(&bars, [0, 8, 16, 32])?;
+                for (bar, expected) in bars.iter().zip([0.2, 0.4, 0.6, 1.0]) {
+                    assert!((bar.Scale()?.Y - expected).abs() < 0.0001);
+                }
+                music_visualizer::paint_levels(&bars, [0; 4])?;
+            }
+            assert_eq!(layers.Count()?, 4, "level events must not add visuals");
+            for bar in &bars {
+                assert_eq!(bar.Scale()?.Y, 0.2);
+            }
+        }
+    }
+    Ok(())
+}
+
+use anyhow::Result;
+use timphop_config::{IslandStyle, Language};
+use timphop_shell::{
+    accessories::{Kind as AccessoryKind, Snapshot as AccessorySnapshot},
+    status::{self, Network, TaskbarButtons, Volume},
+    system::{self, Battery},
+};
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
+use windows::{
+    UI::Composition::ContainerVisual,
+    Win32::{
+        Foundation::{POINT, RECT},
+        UI::WindowsAndMessaging::WM_TIMER,
+    },
+    core::Interface,
+};
+
+use crate::{
+    appearance::{self, Material},
+    gfx::{Gfx, Ink},
+    mascot,
+    media::{self, Track},
+    scene::Theme,
+    strings,
+    usage::{self, ActiveProviders, Provider, ProviderUsage, State},
+};
+
+use super::{
+    controls::{media_time, same_volume_indicator, volume_percent, volume_popover_layout},
+    island::{
+        IslandGeometry, available_panel, bubble_panel_span, bubble_trigger_layout,
+        draw_compact_usage, island_providers, panel_span, popup_surface, toggle_panel,
+        trigger_layout,
+    },
+    paint::{draw_usage_row, rgba},
+    window::{HitZones, hit_zones, set_hit_zones},
+};
+
+#[test]
+#[ignore = "Hidden compositor fixture; reads current tray icons without invoking them"]
+fn native_tray_icons_build_their_own_click_zones() -> Result<()> {
+    use anyhow::Context;
+    use windows::Win32::System::WinRT::{
+        CreateDispatcherQueueController, DQTAT_COM_STA, DQTYPE_THREAD_CURRENT,
+        DispatcherQueueOptions,
+    };
+    let _queue = unsafe {
+        CreateDispatcherQueueController(DispatcherQueueOptions {
+            dwSize: size_of::<DispatcherQueueOptions>() as u32,
+            threadType: DQTYPE_THREAD_CURRENT,
+            apartmentType: DQTAT_COM_STA,
+        })?
+    };
+    let gfx = Gfx::new()?;
+    let mut bar = MenuBar::create(&gfx, false, false, false, MenuBarWidgets::default())?;
+    bar.set_visible(false)?;
+    let start = Instant::now();
+    while bar
+        .tray
+        .as_ref()
+        .is_none_or(|t| t.snapshot().icons().is_empty())
+        && start.elapsed() < Duration::from_secs(8)
+    {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let snapshot = bar.tray.as_ref().context("tray worker")?.snapshot();
+    anyhow::ensure!(
+        !snapshot.icons().is_empty(),
+        "no Windows-visible tray icons on this desktop"
+    );
+    let mut look = bar.look.clone().context("initial menu bar look")?;
+    look.tray = snapshot.clone();
+    for light in [false, true] {
+        look.light = light;
+        bar.apply_look(&gfx, look.clone())?;
+        for icon in snapshot.icons() {
+            let zones: Vec<_> = bar
+                .zones
+                .iter()
+                .filter(|(_, _, a)| *a == Action::TrayIcon(icon.id))
+                .collect();
+            assert_eq!(zones.len(), 1);
+            assert!(zones[0].1 > zones[0].0);
+        }
+        assert!(bar.zones.iter().any(|(_, _, a)| *a == Action::HiddenIcons));
+        assert!(!bar.visible);
+    }
+    Ok(())
+}
+
+#[test]
+fn each_bar_keeps_its_own_popup_clicks() {
+    let laptop = HitZones {
+        bar_top: 0,
+        bar_bottom: 35,
+        triggers: (700, 1200),
+        usage: (0, 0),
+        panel: (650, 1250),
+        panel_bottom: 400,
+        speaker: (0, 0),
+    };
+    let monitor = HitZones {
+        bar_top: 0,
+        bar_bottom: 28,
+        triggers: (2650, 3050),
+        usage: (0, 0),
+        panel: (2600, 3100),
+        panel_bottom: 330,
+        speaker: (3600, 3620),
+    };
+    set_hit_zones(1, Some(laptop));
+    set_hit_zones(2, Some(monitor));
+    let at = |x, y| POINT { x, y };
+    // In each bar's island, popup or speaker; not in the other's.
+    assert!(hit_zones(1).keeps(at(900, 10)));
+    assert!(hit_zones(1).keeps(at(900, 200)));
+    assert!(!hit_zones(1).keeps(at(2800, 10)));
+    assert!(hit_zones(2).keeps(at(2800, 200)));
+    assert!(hit_zones(2).keeps(at(3610, 10)));
+    assert!(!hit_zones(2).keeps(at(2800, 340)));
+    // Below a bar and beside its popup, the pointer goes through.
+    assert!(hit_zones(2).passes(2000, 30));
+    assert!(!hit_zones(2).passes(2800, 30));
+    assert!(!hit_zones(1).passes(500, 30));
+    set_hit_zones(2, None);
+    assert!(!hit_zones(2).keeps(at(2800, 10)));
+    set_hit_zones(1, None);
+}
+
+#[test]
+fn progress_coordinates_clamp_outside_the_track_and_ignore_invalid_input() {
+    let span = Span {
+        left: 20.0,
+        right: 220.0,
+    };
+    assert_eq!(span.fraction(20.0), Some(0.0));
+    assert_eq!(span.fraction(120.0), Some(0.5));
+    assert_eq!(span.fraction(220.0), Some(1.0));
+    assert_eq!(span.fraction(-100.0), Some(0.0));
+    assert_eq!(span.fraction(500.0), Some(1.0));
+    assert_eq!(span.fraction(f32::NAN), None);
+    assert_eq!(Span::default().fraction(0.0), None);
+}
+
+#[test]
+fn accepted_seek_keeps_its_preview_until_the_player_updates_its_timeline() {
+    let track = Track::test_fixture();
+    let gesture = SeekGesture {
+        span: Span {
+            left: 0.0,
+            right: 100.0,
+        },
+        track: track.clone(),
+        fraction: 0.8,
+        pending: None,
+    };
+    assert!(!gesture.settled(Some(&track), None, Instant::now()));
+    assert!(!gesture.settled(Some(&track), Some(true), Instant::now()));
+    assert!(gesture.settled(Some(&track), Some(false), Instant::now()));
+    let mut confirmed = track;
+    confirmed.timeline = confirmed.timeline.map(|timeline| timeline.preview(0.8));
+    assert!(gesture.settled(Some(&confirmed), Some(true), Instant::now()));
+}
+
+#[test]
+#[ignore = "Hidden compositor fixture; synthetic media, no player commands or capture"]
+fn native_progress_gesture_previews_commits_and_cancels_without_player_io() -> Result<()> {
+    use anyhow::Context;
+    use windows::Win32::System::WinRT::{
+        CreateDispatcherQueueController, DQTAT_COM_STA, DQTYPE_THREAD_CURRENT,
+        DispatcherQueueOptions,
+    };
+    let _queue = unsafe {
+        CreateDispatcherQueueController(DispatcherQueueOptions {
+            dwSize: size_of::<DispatcherQueueOptions>() as u32,
+            threadType: DQTYPE_THREAD_CURRENT,
+            apartmentType: DQTAT_COM_STA,
+        })?
+    };
+    let gfx = Gfx::new()?;
+    let mut bar = MenuBar::create(&gfx, false, false, true, MenuBarWidgets::default())?;
+    bar.set_visible(false)?;
+    bar.audio = None;
+    let track = Track::test_fixture();
+    bar.media = Some(media::Watch::test_snapshot(track.clone()));
+    let mut look = bar.look.clone().context("look")?;
+    look.panel = Some(Island::Music);
+    look.track = Some(track.clone());
+    bar.build(&gfx, &look)?;
+    bar.look = Some(look);
+    bar.panel = Some(Island::Music);
+    let span = bar
+        .island_hits
+        .iter()
+        .find_map(|hit| match hit.action {
+            IslandAction::Seek(span) => Some(span),
+            _ => None,
+        })
+        .context("seek hit area")?;
+    // Inject only test state; never capture the user's mouse or contact a player.
+    bar.seek_gesture = Some(SeekGesture {
+        span,
+        track: track.clone(),
+        fraction: 0.0,
+        pending: None,
+    });
+    bar.move_progress(span.left + span.width() / 2.0);
+    bar.progress_tick(&gfx)?;
+    assert_eq!(
+        bar.progress_controls
+            .as_ref()
+            .context("progress")?
+            .elapsed_seconds,
+        Some(120)
+    );
+    assert!(bar.release_progress(Some(span.right)));
+    assert!(
+        bar.seek_gesture
+            .as_ref()
+            .is_some_and(|gesture| gesture.pending.is_some())
+    );
+    bar.progress_tick(&gfx)?;
+    assert_eq!(
+        bar.progress_controls
+            .as_ref()
+            .context("progress")?
+            .elapsed_seconds,
+        Some(240)
+    );
+    // A pending result cannot leave a stuck preview, including on pause/rejection.
+    if let Some(gesture) = &mut bar.seek_gesture {
+        gesture.pending = Some((1, Instant::now()));
+    }
+    bar.progress_tick(&gfx)?;
+    assert!(bar.seek_gesture.is_none());
+    bar.seek_gesture = Some(SeekGesture {
+        span,
+        track,
+        fraction: 0.7,
+        pending: None,
+    });
+    assert!(bar.release_progress(None)); // Lost capture / Escape never commits.
+    assert!(bar.seek_gesture.is_none());
+    assert!(bar.release_progress(Some(span.left))); // Consume late mouse-up.
+    assert!(!bar.release_progress(Some(span.left)));
+    bar.set_visible(false)?;
+    Ok(())
+}
+
+#[test]
+#[ignore = "Hidden compositor fixture; synthetic preferences, no Windows settings writes"]
+fn native_status_items_follow_windows_preferences_without_overrides() -> Result<()> {
+    use anyhow::Context;
+    use windows::Win32::System::WinRT::{
+        CreateDispatcherQueueController, DQTAT_COM_STA, DQTYPE_THREAD_CURRENT,
+        DispatcherQueueOptions,
+    };
+    let _queue = unsafe {
+        CreateDispatcherQueueController(DispatcherQueueOptions {
+            dwSize: size_of::<DispatcherQueueOptions>() as u32,
+            threadType: DQTYPE_THREAD_CURRENT,
+            apartmentType: DQTAT_COM_STA,
+        })?
+    };
+    let gfx = Gfx::new()?;
+    let mut bar = MenuBar::create(&gfx, false, false, true, MenuBarWidgets::default())?;
+    bar.set_visible(false)?;
+    let mut look = bar.look.clone().context("initial look")?;
+    look.screen = RECT {
+        left: 0,
+        top: 0,
+        right: 1920,
+        bottom: 1080,
+    };
+    look.battery = Some(Battery {
+        percent: 75,
+        charging: false,
+        saver: false,
+    });
+    look.accessories = [None, None];
+    look.status.bluetooth_on = false;
+    let mut battery_width = [0.0; 2];
+    for mask in 0..16 {
+        look.status.buttons = TaskbarButtons {
+            search: mask & 1 != 0,
+            task_view: mask & 2 != 0,
+            widgets: mask & 4 != 0,
+        };
+        look.status.battery_percentage = mask & 8 != 0;
+        bar.apply_look(&gfx, look.clone())?;
+        for (action, on) in [
+            (Action::Search, look.status.buttons.search),
+            (Action::TaskView, look.status.buttons.task_view),
+            (Action::Widgets, look.status.buttons.widgets),
+        ] {
+            assert_eq!(
+                bar.zones.iter().filter(|(_, _, a)| *a == action).count(),
+                usize::from(on)
+            );
+        }
+        // The battery is the one Power zone. Its percentage must add
+        // label width, without introducing another clickable control.
+        let mut power = bar.zones.iter().filter(|(_, _, a)| *a == Action::Power);
+        let battery = power.next().context("battery zone")?;
+        assert!(power.next().is_none());
+        battery_width[usize::from(look.status.battery_percentage)] = battery.1 - battery.0;
+    }
+    assert!(battery_width[1] > battery_width[0]);
+    // No phantom battery or percentage on a desktop without a battery.
+    look.battery = None;
+    bar.apply_look(&gfx, look)?;
+    let count = |action: Action| bar.zones.iter().filter(|(_, _, a)| *a == action).count();
+    // Only the control center opens all of quick settings; the network
+    // icon has its own list (issue #55).
+    assert_eq!(count(Action::QuickSettings), 1);
+    assert_eq!(count(Action::Network), 1);
+    assert_eq!(count(Action::Power), 0);
+
+    // The native registry handler reads the real Windows values without
+    // replacing the media/provider snapshot or resetting the clock timer.
+    bar.registry_changed(&gfx)?;
+    let current = bar.look.as_ref().context("updated look")?;
+    assert!(current.status.buttons == status::taskbar_buttons());
+    assert_eq!(
+        current.status.battery_percentage,
+        status::battery_percentage_enabled()
+    );
+    Ok(())
+}
+
+#[test]
+#[ignore = "Hidden compositor fixture; synthetic preferences, nothing is opened"]
+fn native_notification_bell_takes_the_right_end_only_when_chosen() -> Result<()> {
+    use anyhow::Context;
+    use windows::Win32::System::WinRT::{
+        CreateDispatcherQueueController, DQTAT_COM_STA, DQTYPE_THREAD_CURRENT,
+        DispatcherQueueOptions,
+    };
+    let _queue = unsafe {
+        CreateDispatcherQueueController(DispatcherQueueOptions {
+            dwSize: size_of::<DispatcherQueueOptions>() as u32,
+            threadType: DQTYPE_THREAD_CURRENT,
+            apartmentType: DQTAT_COM_STA,
+        })?
+    };
+    let gfx = Gfx::new()?;
+    let mut bar = MenuBar::create(&gfx, false, false, true, MenuBarWidgets::default())?;
+    bar.set_visible(false)?;
+    let mut look = bar.look.clone().context("initial look")?;
+    look.screen = RECT {
+        left: 0,
+        top: 0,
+        right: 1920,
+        bottom: 1080,
+    };
+    for notifications in [false, true, false] {
+        look.widgets.notifications = notifications;
+        bar.apply_look(&gfx, look.clone())?;
+        // Zones are pushed from the right edge inward.
+        let order: Vec<Action> = bar.zones.iter().map(|(_, _, a)| *a).collect();
+        let expected: &[Action] = if notifications {
+            &[Action::Notifications, Action::Clock, Action::QuickSettings]
+        } else {
+            &[Action::Clock, Action::QuickSettings]
+        };
+        assert_eq!(order.get(..expected.len()), Some(expected));
+        assert_eq!(
+            order
+                .iter()
+                .filter(|a| **a == Action::Notifications)
+                .count(),
+            usize::from(notifications)
+        );
+    }
+    // The clock target is not drawn: choosing one keeps the same look.
+    let drawn = bar.look.clone();
+    bar.set_clock_target(Some("ms-clock:"));
+    assert_eq!(bar.clock_target.as_deref(), Some("ms-clock:"));
+    assert!(bar.look == drawn);
+    bar.set_clock_target(None);
+    assert_eq!(bar.clock_target, None);
+    Ok(())
+}
+
+#[test]
+#[ignore = "Hidden compositor fixture; synthetic network states"]
+fn native_network_moments_wait_out_brief_drops_and_tell_once() -> Result<()> {
+    use windows::Win32::System::WinRT::{
+        CreateDispatcherQueueController, DQTAT_COM_STA, DQTYPE_THREAD_CURRENT,
+        DispatcherQueueOptions,
+    };
+    let _queue = unsafe {
+        CreateDispatcherQueueController(DispatcherQueueOptions {
+            dwSize: size_of::<DispatcherQueueOptions>() as u32,
+            threadType: DQTYPE_THREAD_CURRENT,
+            apartmentType: DQTAT_COM_STA,
+        })?
+    };
+    let gfx = Gfx::new()?;
+    let mut bar = MenuBar::create(&gfx, false, false, false, MenuBarWidgets::default())?;
+    bar.set_visible(false)?;
+    bar.cue = None;
+    bar.online = None;
+    let act = |bar: &mut MenuBar| bar.cue.take().map(|(act, _)| act);
+    // The first reading is only the starting point.
+    bar.status.network = Network::Ethernet;
+    bar.watch_network();
+    assert_eq!(act(&mut bar), None);
+    // A brief drop says nothing.
+    bar.status.network = Network::Offline;
+    bar.watch_network();
+    assert_eq!(act(&mut bar), None);
+    bar.status.network = Network::Ethernet;
+    bar.watch_network();
+    assert_eq!(act(&mut bar), None);
+    // Down for the grace period: told once.
+    bar.status.network = Network::Offline;
+    bar.watch_network();
+    bar.offline_since = Some(Instant::now() - OFFLINE_GRACE);
+    bar.watch_network();
+    assert_eq!(act(&mut bar), Some(mascot::Act::Offline));
+    bar.watch_network();
+    assert_eq!(act(&mut bar), None);
+    // Back: relief, also once.
+    bar.status.network = Network::Ethernet;
+    bar.watch_network();
+    assert_eq!(act(&mut bar), Some(mascot::Act::Online));
+    bar.watch_network();
+    assert_eq!(act(&mut bar), None);
+    // Airplane mode has no connection either: it is offline, not online.
+    bar.status.network = Network::Airplane;
+    bar.watch_network();
+    assert_eq!(bar.online, Some(false));
+    bar.status.network = Network::Ethernet;
+    bar.watch_network();
+    // A hidden bar hands the moment over without a point (the dock's).
+    bar.cue = Some((mascot::Act::Online, 10));
+    assert!(bar.take_cue().is_some_and(|(_, point)| point.is_none()));
+    Ok(())
+}
+
+#[test]
+#[ignore = "Hidden compositor fixture; synthetic coverage changes"]
+fn native_intelligent_bar_hides_only_while_covered_and_reserves_nothing() -> Result<()> {
+    use windows::Win32::System::WinRT::{
+        CreateDispatcherQueueController, DQTAT_COM_STA, DQTYPE_THREAD_CURRENT,
+        DispatcherQueueOptions,
+    };
+    let _queue = unsafe {
+        CreateDispatcherQueueController(DispatcherQueueOptions {
+            dwSize: size_of::<DispatcherQueueOptions>() as u32,
+            threadType: DQTYPE_THREAD_CURRENT,
+            apartmentType: DQTAT_COM_STA,
+        })?
+    };
+    let gfx = Gfx::new()?;
+    let mut bar = MenuBar::create(&gfx, false, false, false, MenuBarWidgets::default())?;
+    bar.set_visible(false)?;
+    bar.set_visible(true)?;
+    assert!(bar.reserved_strip().is_some());
+    bar.set_smart_hide(true)?;
+    // Intelligent: shown, but maximized windows get the whole screen.
+    assert!(!bar.auto_hide && bar.reserved_strip().is_none());
+    bar.set_covered(&gfx, true)?;
+    assert!(bar.auto_hide);
+    bar.set_covered(&gfx, false)?;
+    assert!(!bar.auto_hide && !bar.revealed && bar.hide_until.is_none());
+    // Automatically hide wins: coverage changes nothing.
+    bar.set_auto_hide(true)?;
+    bar.set_covered(&gfx, true)?;
+    assert!(bar.auto_hide);
+    bar.set_covered(&gfx, false)?;
+    assert!(bar.auto_hide);
+    // Back to intelligent while covered: hidden at once.
+    bar.set_covered(&gfx, true)?;
+    bar.set_auto_hide(false)?;
+    assert!(bar.auto_hide);
+    // Always visible: reserves its strip again and shows.
+    bar.set_smart_hide(false)?;
+    assert!(!bar.auto_hide && bar.reserved_strip().is_some());
+    bar.set_visible(false)?;
+    Ok(())
+}
+
+#[test]
+#[ignore = "Hidden compositor fixture; synthetic monitor readings"]
+fn native_system_monitor_sits_beside_the_app_name_and_samples_only_while_shown() -> Result<()> {
+    use anyhow::Context;
+    use windows::Win32::System::WinRT::{
+        CreateDispatcherQueueController, DQTAT_COM_STA, DQTYPE_THREAD_CURRENT,
+        DispatcherQueueOptions,
+    };
+    let _queue = unsafe {
+        CreateDispatcherQueueController(DispatcherQueueOptions {
+            dwSize: size_of::<DispatcherQueueOptions>() as u32,
+            threadType: DQTYPE_THREAD_CURRENT,
+            apartmentType: DQTAT_COM_STA,
+        })?
+    };
+    let gfx = Gfx::new()?;
+    let widgets = MenuBarWidgets {
+        system_monitor: true,
+        ..MenuBarWidgets::default()
+    };
+    let mut bar = MenuBar::create(&gfx, false, false, false, widgets)?;
+    bar.set_visible(false)?;
+    // Hidden, nothing is sampled.
+    assert!(bar.monitor.is_none());
+    let mut look = bar.look.clone().context("initial look")?;
+    look.screen = RECT {
+        left: 0,
+        top: 0,
+        right: 1920,
+        bottom: 1080,
+    };
+    look.scale = 1.0;
+    look.app_name = "Explorador de Windows".into();
+    let title = gfx.text_brush_fitted(
+        &look.app_name,
+        look.scale,
+        13.0,
+        true,
+        if look.light { Ink::Dark } else { Ink::Light },
+        220.0_f32.min(1920.0 * 0.22),
+    )?;
+    let app_name_end = SIDE_MARGIN + title.width;
+    let lines = |cpu: &str, down: &str| {
+        [
+            format!("CPU {cpu}"),
+            "RAM 48%".to_owned(),
+            "↑ 12 KB/s".to_owned(),
+            format!("↓ {down}"),
+        ]
+    };
+    let zone = |bar: &MenuBar| {
+        bar.zones
+            .iter()
+            .find(|(_, _, action)| *action == Action::SystemMonitor)
+            .map(|(left, right, _)| (*left, *right))
+    };
+    look.monitor = None;
+    bar.apply_look(&gfx, look.clone())?;
+    assert_eq!(zone(&bar), None);
+    look.monitor = Some(lines("5%", "0 KB/s"));
+    bar.apply_look(&gfx, look.clone())?;
+    let narrow = zone(&bar).context("monitor zone")?;
+    assert!(narrow.0 > app_name_end);
+    assert!(narrow.1 < 1920.0 / 2.0);
+    look.monitor = Some(lines("100%", "35,5 MB/s"));
+    bar.apply_look(&gfx, look.clone())?;
+    let wide = zone(&bar).context("monitor zone")?;
+    assert!(wide.0 == narrow.0 && wide.1 > narrow.1);
+    // Narrower digits again: the columns keep their widest size, so the
+    // app title and island do not shift back and forth.
+    look.monitor = Some(lines("5%", "0 KB/s"));
+    bar.apply_look(&gfx, look)?;
+    assert_eq!(zone(&bar), Some(wide));
+    Ok(())
+}
+
+#[test]
+#[ignore = "Hidden compositor fixture; synthetic volume, no audio writes"]
+fn native_volume_slider_hangs_under_the_speaker_while_there_is_an_output() -> Result<()> {
+    use anyhow::Context;
+    use windows::Win32::System::WinRT::{
+        CreateDispatcherQueueController, DQTAT_COM_STA, DQTYPE_THREAD_CURRENT,
+        DispatcherQueueOptions,
+    };
+    // SAFETY: All composition objects stay on this test's STA thread.
+    let _queue = unsafe {
+        CreateDispatcherQueueController(DispatcherQueueOptions {
+            dwSize: size_of::<DispatcherQueueOptions>() as u32,
+            threadType: DQTYPE_THREAD_CURRENT,
+            apartmentType: DQTAT_COM_STA,
+        })?
+    };
+    let gfx = Gfx::new()?;
+    let mut bar = MenuBar::create(&gfx, false, false, true, MenuBarWidgets::default())?;
+    bar.set_visible(false)?;
+    bar.audio = None;
+    let volume = Volume {
+        muted: false,
+        level: 2,
+        percent: 40,
+    };
+    bar.status.volume = Some(volume);
+    let mut look = bar.look.clone().context("initial look")?;
+    look.screen = RECT {
+        left: 0,
+        top: 0,
+        right: 1920,
+        bottom: 1080,
+    };
+    look.track = None;
+    look.status.volume = Some(volume);
+    look.panel = Some(Island::Volume);
+    bar.apply_look(&gfx, look.clone())?;
+    assert_eq!(bar.panel, Some(Island::Volume));
+    let (speaker_left, speaker_right, _) = *bar
+        .zones
+        .iter()
+        .find(|(_, _, action)| *action == Action::Sound)
+        .context("speaker zone")?;
+    // The capsule hangs centred under the speaker, with its slider and mute.
+    let center = (bar.panel_span.left + bar.panel_span.right) / 2.0;
+    assert!(bar.panel_span.width() > 0.0);
+    assert!(center > speaker_left && center < speaker_right);
+    assert!(
+        bar.island_hits
+            .iter()
+            .any(|hit| matches!(hit.action, IslandAction::Volume(_)))
+    );
+    assert!(
+        bar.island_hits
+            .iter()
+            .any(|hit| matches!(hit.action, IslandAction::Mute))
+    );
+    assert!(bar.volume_controls.is_some());
+    // Without an output there is nothing to slide: the panel closes.
+    look.status.volume = None;
+    bar.apply_look(&gfx, look.clone())?;
+    assert_eq!(bar.panel, None);
+    assert_eq!(bar.panel_span.width(), 0.0);
+
+    // Through a real click on the speaker: it opens, a second one closes.
+    // Clicks redraw from the real screen, so lay the bar out from it too.
+    bar.status.volume = Some(volume);
+    bar.refresh(&gfx)?;
+    let (left, right, _) = *bar
+        .zones
+        .iter()
+        .find(|(_, _, action)| *action == Action::Sound)
+        .context("speaker zone")?;
+    let x = (left + right) / 2.0;
+    bar.click(&gfx, x, 10.0)?;
+    assert_eq!(bar.panel, Some(Island::Volume));
+    assert!(bar.panel_span.width() > 0.0);
+    // Windows follows a click with a move: resting on the speaker, or
+    // going down to the slider, keeps it open.
+    bar.pointer_moved(&gfx, x, 10.0)?;
+    let below = (bar.bounds.bottom - bar.bounds.top) as f32 + 4.0;
+    bar.pointer_moved(&gfx, x, below)?;
+    assert_eq!(bar.panel, Some(Island::Volume));
+    bar.click(&gfx, x, 10.0)?;
+    assert_eq!(bar.panel, None);
+    // Moving away along the bar closes it, as the island's panels close.
+    bar.click(&gfx, x, 10.0)?;
+    assert_eq!(bar.panel, Some(Island::Volume));
+    bar.pointer_moved(&gfx, (x - 300.0).max(0.0), 10.0)?;
+    assert_eq!(bar.panel, None);
+    Ok(())
+}
+
+#[test]
+#[ignore = "Hidden compositor fixture; synthetic Bluetooth states, no hardware changes"]
+fn native_bluetooth_indicator_appears_only_for_an_enabled_system_radio() -> Result<()> {
+    use anyhow::Context;
+    use windows::Win32::System::WinRT::{
+        CreateDispatcherQueueController, DQTAT_COM_STA, DQTYPE_THREAD_CURRENT,
+        DispatcherQueueOptions,
+    };
+    let _queue = unsafe {
+        CreateDispatcherQueueController(DispatcherQueueOptions {
+            dwSize: size_of::<DispatcherQueueOptions>() as u32,
+            threadType: DQTYPE_THREAD_CURRENT,
+            apartmentType: DQTAT_COM_STA,
+        })?
+    };
+    let gfx = Gfx::new()?;
+    let mut bar = MenuBar::create(&gfx, false, false, true, MenuBarWidgets::default())?;
+    bar.set_visible(false)?;
+    bar.bluetooth = None;
+    let mut look = bar.look.clone().context("initial look")?;
+    look.screen = RECT {
+        left: 0,
+        top: 0,
+        right: 1920,
+        bottom: 1080,
+    };
+    for on in [false, true, false] {
+        look.status.bluetooth_on = on;
+        bar.status.bluetooth_on = on;
+        bar.apply_look(&gfx, look.clone())?;
+        assert_eq!(
+            bar.zones
+                .iter()
+                .filter(|(_, _, action)| *action == Action::Bluetooth)
+                .count(),
+            usize::from(on)
+        );
+    }
+    // The native event handler updates the cached Look instead of running
+    // provider/process scans or re-reading unrelated Windows preferences.
+    look.status.bluetooth_on = true;
+    bar.apply_look(&gfx, look)?;
+    bar.bluetooth_changed(&gfx)?;
+    assert!(
+        !bar.zones
+            .iter()
+            .any(|(_, _, action)| *action == Action::Bluetooth)
+    );
