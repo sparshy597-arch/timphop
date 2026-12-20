@@ -1576,3 +1576,919 @@ fn accessory_indicators_render_without_controls_or_popups() -> Result<()> {
     let _queue = unsafe {
         CreateDispatcherQueueController(DispatcherQueueOptions {
             dwSize: size_of::<DispatcherQueueOptions>() as u32,
+            threadType: DQTYPE_THREAD_CURRENT,
+            apartmentType: DQTAT_COM_STA,
+        })?
+    };
+    let gfx = Gfx::new()?;
+    let mut bar = MenuBar::create(&gfx, false, true, true, MenuBarWidgets::default())?;
+    bar.set_visible(false)?;
+    bar.accessories = None;
+    let mut look = bar.look.clone().context("missing initial menu bar")?;
+    look.track = None;
+    for (scale, material) in [1.0, 1.25, 1.5, 2.0].into_iter().zip(Material::ALL) {
+        for light in [true, false] {
+            for glass in Glass::ALL {
+                look.scale = scale;
+                look.material = material;
+                look.light = light;
+                look.glass = glass;
+                look.accessories = [None, None];
+                bar.build(&gfx, &look)?;
+                let root: ContainerVisual = bar.surface.Children()?.First()?.Current()?.cast()?;
+                let empty_visuals = root.Children()?.Count()?;
+                let controls = bar.zones.len();
+                look.accessories = [
+                    Some(AccessoryReading {
+                        kind: AccessoryKind::Mouse,
+                        percent: Some(76),
+                    }),
+                    Some(AccessoryReading {
+                        kind: AccessoryKind::Headset,
+                        percent: Some(58),
+                    }),
+                ];
+                bar.build(&gfx, &look)?;
+                let root: ContainerVisual = bar.surface.Children()?.First()?.Current()?.cast()?;
+                assert_eq!(root.Children()?.Count()?, empty_visuals + 4);
+                assert_eq!(bar.zones.len(), controls);
+                assert!(bar.island_hits.is_empty());
+                assert!(bar.outside_click_hook.is_none());
+                assert_eq!(bar.panel, None);
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "Requires Windows desktop composition"]
+fn changing_ui_language_redraws_unchanged_menu_bar_content() -> Result<()> {
+    use windows::Win32::System::WinRT::{
+        CreateDispatcherQueueController, DQTAT_COM_STA, DQTYPE_THREAD_CURRENT,
+        DispatcherQueueOptions,
+    };
+    struct RestoreLanguage(Language);
+    impl Drop for RestoreLanguage {
+        fn drop(&mut self) {
+            strings::set_language(self.0);
+        }
+    }
+    let _restore = RestoreLanguage(strings::language());
+    let _queue = unsafe {
+        CreateDispatcherQueueController(DispatcherQueueOptions {
+            dwSize: size_of::<DispatcherQueueOptions>() as u32,
+            threadType: DQTYPE_THREAD_CURRENT,
+            apartmentType: DQTAT_COM_STA,
+        })?
+    };
+    let gfx = Gfx::new()?;
+    strings::set_language(Language::Es);
+    let mut bar = MenuBar::create(&gfx, false, true, true, MenuBarWidgets::default())?;
+    assert!(
+        bar.look
+            .as_ref()
+            .is_some_and(|look| look.language == Language::Es)
+    );
+    for language in [
+        Language::En,
+        Language::Fr,
+        Language::Zh,
+        Language::Hi,
+        Language::Ar,
+        Language::Bn,
+        Language::Pt,
+        Language::Ru,
+        Language::Es,
+    ] {
+        let previous = bar.surface.Children()?.First()?.Current()?;
+        strings::set_language(language);
+        bar.refresh(&gfx)?;
+        assert_ne!(
+            previous,
+            bar.surface.Children()?.First()?.Current()?,
+            "translation-only changes must rebuild the content"
+        );
+        assert!(
+            bar.look
+                .as_ref()
+                .is_some_and(|look| look.language == language)
+        );
+        // Exercise Windows shaping/font fallback and compact surface bounds,
+        // including mixed Arabic + Latin text and Hindi/Bengali conjuncts.
+        for text in [
+            strings::text().usage_title,
+            strings::text().media_title,
+            strings::text().usage_claude_sign_in,
+        ] {
+            let label = gfx.text_brush_fitted(text, 1.0, 13.0, false, Ink::Dark, 160.0)?;
+            assert!(label.width > 0.0 && label.width <= 160.0);
+            assert!(label.height > 0.0 && label.height < 100.0);
+        }
+        // Desktop-only users need both lines, within the existing row,
+        // including translated scripts and high-DPI displays.
+        for scale in [1.0, 2.0] {
+            for usage in [
+                ProviderUsage {
+                    state: State::SignIn,
+                    ..Default::default()
+                },
+                ProviderUsage {
+                    state: State::Ready,
+                    windows: vec![usage::Window {
+                        label: None,
+                        minutes: 300,
+                        used_percent: 30,
+                        resets_at: None,
+                    }],
+                    fetched_at: Some(std::time::SystemTime::now() - Duration::from_secs(300)),
+                    local_account: Some(serde_json::from_value(
+                        serde_json::json!({"account":"test-account", "organization":"test-org"}),
+                    )?),
+                },
+            ] {
+                let root = gfx.compositor.CreateContainerVisual()?;
+                let layers = root.Children()?;
+                draw_usage_row(
+                    &gfx,
+                    &layers,
+                    Provider::Claude,
+                    &usage,
+                    rgba(225, 123, 82, 255),
+                    scale,
+                    false,
+                    480.0 * scale,
+                    0.0,
+                )?;
+                assert!(layers.Count()? >= 5);
+                let visuals = layers.First()?;
+                while visuals.HasCurrent()? {
+                    let visual = visuals.Current()?;
+                    let position = visual.Offset()?;
+                    let size = visual.Size()?;
+                    assert!(position.X + size.X <= 457.0 * scale + 1.0);
+                    assert!(position.Y + size.Y <= ISLAND_ROW_HEIGHT * scale);
+                    visuals.MoveNext()?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "Requires Windows desktop composition"]
+fn auto_hidden_bar_can_reveal_and_hide_repeatedly() -> Result<()> {
+    use windows::Win32::{
+        System::WinRT::{
+            CreateDispatcherQueueController, DQTAT_COM_STA, DQTYPE_THREAD_CURRENT,
+            DispatcherQueueOptions,
+        },
+        UI::WindowsAndMessaging::IsWindowVisible,
+    };
+    // SAFETY: The dispatcher and bar belong to this test thread.
+    let _queue = unsafe {
+        CreateDispatcherQueueController(DispatcherQueueOptions {
+            dwSize: size_of::<DispatcherQueueOptions>() as u32,
+            threadType: DQTYPE_THREAD_CURRENT,
+            apartmentType: DQTAT_COM_STA,
+        })?
+    };
+    let gfx = Gfx::new()?;
+    let mut bar = MenuBar::create(&gfx, false, true, true, MenuBarWidgets::default())?;
+    assert!(
+        !unsafe { IsWindowVisible(bar.hwnd) }.as_bool(),
+        "auto-hide must apply before the first frame"
+    );
+    bar.set_auto_hide(true)?;
+    for _ in 0..3 {
+        assert!(!unsafe { IsWindowVisible(bar.hwnd) }.as_bool());
+        assert_eq!(
+            bar.surface.Opacity()?,
+            0.0,
+            "hidden content must stay transparent"
+        );
+        let point = POINT {
+            x: (bar.bounds.left + bar.bounds.right) / 2,
+            y: bar.bounds.top,
+        };
+        bar.edge_rested(&gfx, point)?;
+        assert!(unsafe { IsWindowVisible(bar.hwnd) }.as_bool());
+        // A queued leave from before the reveal must not hide it while
+        // the pointer is still at the edge, including its first pixel.
+        bar.pointer_left_at(&gfx, point)?;
+        assert!(unsafe { IsWindowVisible(bar.hwnd) }.as_bool());
+        let surface = bar.surface.clone();
+        bar.set_app_name(&gfx, "Muelle regression test")?;
+        assert_eq!(
+            bar.surface, surface,
+            "redraws must preserve the animation parent"
+        );
+        let outside = POINT {
+            y: bar.bounds.bottom,
+            ..point
+        };
+        bar.pointer_left_at(&gfx, outside)?;
+        if bar.hide_until.is_some() {
+            // Returning during the exit cancels it. Its already queued
+            // completion must not close the bar after that reversal.
+            bar.pointer_left_at(&gfx, point)?;
+            let old_epoch = bar.animation_epoch;
+            bar.finish_hide_at(
+                &gfx,
+                Instant::now() + Duration::from_secs(1),
+                outside,
+                Some(old_epoch.wrapping_sub(1)),
+            )?;
+            assert!(unsafe { IsWindowVisible(bar.hwnd) }.as_bool());
+            bar.pointer_left_at(&gfx, outside)?;
+            // An old completion must also be ignored during a newer exit.
+            bar.finish_hide_at(
+                &gfx,
+                Instant::now() + Duration::from_secs(1),
+                outside,
+                Some(old_epoch),
+            )?;
+            assert!(unsafe { IsWindowVisible(bar.hwnd) }.as_bool());
+            let epoch = bar.animation_epoch;
+            bar.finish_hide_at(&gfx, Instant::now(), outside, None)?;
+            assert!(unsafe { IsWindowVisible(bar.hwnd) }.as_bool());
+            bar.finish_hide_at(&gfx, Instant::now(), outside, Some(epoch))?;
+        }
+    }
+    assert!(!unsafe { IsWindowVisible(bar.hwnd) }.as_bool());
+    bar.set_auto_hide(false)?;
+    assert!(unsafe { IsWindowVisible(bar.hwnd) }.as_bool());
+    bar.set_auto_hide(true)?;
+    assert!(!unsafe { IsWindowVisible(bar.hwnd) }.as_bool());
+    bar.edge_rested(
+        &gfx,
+        POINT {
+            x: bar.bounds.right / 2,
+            y: bar.bounds.top,
+        },
+    )?;
+    bar.set_visible(false)?;
+    assert!(!unsafe { IsWindowVisible(bar.hwnd) }.as_bool());
+    assert!(bar.hide_until.is_none());
+    bar.set_visible(true)?;
+    assert!(!unsafe { IsWindowVisible(bar.hwnd) }.as_bool());
+    Ok(())
+}
+
+#[test]
+#[ignore = "Requires Windows desktop composition; runs visible transitions"]
+fn compositor_completion_hides_only_the_current_exit() -> Result<()> {
+    use windows::Win32::{
+        System::WinRT::{
+            CreateDispatcherQueueController, DQTAT_COM_STA, DQTYPE_THREAD_CURRENT,
+            DispatcherQueueOptions,
+        },
+        UI::WindowsAndMessaging::{
+            DispatchMessageW, IsWindowVisible, MSG, PM_REMOVE, PeekMessageW,
+        },
+    };
+    // SAFETY: The dispatcher, queue, window and compositor are test-owned.
+    let _queue = unsafe {
+        CreateDispatcherQueueController(DispatcherQueueOptions {
+            dwSize: size_of::<DispatcherQueueOptions>() as u32,
+            threadType: DQTYPE_THREAD_CURRENT,
+            apartmentType: DQTAT_COM_STA,
+        })?
+    };
+    let gfx = Gfx::new()?;
+    let mut bar = MenuBar::create(&gfx, false, true, true, MenuBarWidgets::default())?;
+    bar.set_app_name(&gfx, "Muelle animation test")?;
+    bar.set_auto_hide(true)?;
+    let inside = POINT {
+        x: bar.bounds.left + 100,
+        y: bar.bounds.top,
+    };
+    let outside = POINT {
+        y: bar.bounds.bottom + 50,
+        ..inside
+    };
+    let pump = |bar: &mut MenuBar, duration: Duration, point: POINT| -> Result<usize> {
+        let until = Instant::now() + duration;
+        let mut completions = 0;
+        let mut msg = MSG::default();
+        while Instant::now() < until {
+            // Pump the dispatcher so real compositor completion events run.
+            // Pointer state is deterministic; no mouse input is injected.
+            while unsafe { PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE) }.as_bool() {
+                if msg.hwnd == bar.hwnd && msg.message == HIDE_ANIMATION_DONE {
+                    completions += 1;
+                    bar.finish_hide_at(&gfx, Instant::now(), point, Some(msg.wParam.0))?;
+                } else if msg.hwnd == bar.hwnd
+                    && msg.message == WM_TIMER
+                    && msg.wParam.0 == HIDE_ANIMATION_TIMER
+                {
+                    bar.finish_hide_at(&gfx, Instant::now(), point, None)?;
+                } else {
+                    unsafe { DispatchMessageW(&msg) };
+                }
+            }
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        Ok(completions)
+    };
+    pump(&mut bar, Duration::from_millis(300), outside)?;
+    for _ in 0..3 {
+        bar.hover(&gfx, true)?;
+        pump(&mut bar, Duration::from_millis(500), inside)?;
+        assert!(unsafe { IsWindowVisible(bar.hwnd) }.as_bool());
+        bar.hover(&gfx, false)?;
+        if system::animations_enabled() {
+            assert!(unsafe { IsWindowVisible(bar.hwnd) }.as_bool());
+        }
+        let completions = pump(&mut bar, Duration::from_millis(500), outside)?;
+        if system::animations_enabled() {
+            assert_eq!(completions, 1, "exit must complete through the compositor");
+        }
+        assert!(!unsafe { IsWindowVisible(bar.hwnd) }.as_bool());
+        assert_eq!(bar.surface.Opacity()?, 0.0);
+    }
+    Ok(())
+}
+
+#[test]
+fn clicking_usage_replaces_music_and_clicking_again_closes_it() {
+    let open = toggle_panel(Some(Island::Music), Island::Usage);
+    assert_eq!(open, Some(Island::Usage));
+    assert_eq!(toggle_panel(open, Island::Usage), None);
+}
+
+#[test]
+fn usage_panel_covers_the_last_provider_even_when_the_trigger_is_wide() {
+    let screen = 1920.0;
+    let triggers = trigger_layout(
+        Span {
+            left: 210.0,
+            right: 1540.0,
+        },
+        screen / 2.0,
+        1.25,
+        true,
+        5,
+    );
+    let Some(usage) = triggers[1].1 else {
+        panic!("Usage trigger should fit");
+    };
+    let panel = panel_span(usage, screen, 550.0);
+    assert!(panel.left <= usage.left && panel.right >= usage.right);
+}
+
+#[test]
+fn narrow_bar_still_gives_each_trigger_its_own_clickable_span() {
+    let bounds = Span {
+        left: 200.0,
+        right: 390.0,
+    };
+    let [(_, Some(music)), (_, Some(usage))] = trigger_layout(bounds, 300.0, 1.5, true, 3) else {
+        panic!("Both triggers should fit");
+    };
+    assert!(music.left >= bounds.left && music.right < usage.left && usage.right <= bounds.right);
+}
+
+#[test]
+fn bubble_layout_aligns_to_right_status_edge_and_stays_compact() {
+    let bounds = Span {
+        left: 210.0,
+        right: 1420.0,
+    };
+    let [(_, Some(short_music)), (_, Some(short_usage))] =
+        bubble_trigger_layout(bounds, 1.0, Some(92.0), 2)
+    else {
+        panic!("Both bubble segments should fit");
+    };
+    let [(_, Some(long_music)), (_, Some(long_usage))] =
+        bubble_trigger_layout(bounds, 1.0, Some(240.0), 2)
+    else {
+        panic!("Both bubble segments should fit");
+    };
+    assert_eq!(short_usage.right, bounds.right);
+    assert_eq!(long_usage.right, bounds.right);
+    assert!(short_music.width() < long_music.width());
+    assert_eq!(long_music.width(), BUBBLE_MUSIC_WIDTH);
+    assert!(short_music.left >= bounds.left && short_music.right < short_usage.left);
+
+    let short_bubble = Span {
+        left: short_music.left,
+        right: short_usage.right,
+    };
+    let long_bubble = Span {
+        left: long_music.left,
+        right: long_usage.right,
+    };
+    let short_panel = bubble_panel_span(short_bubble, 1920.0, 360.0);
+    let long_panel = bubble_panel_span(long_bubble, 1920.0, 360.0);
+    assert_eq!(short_panel.left, long_panel.left);
+    assert_eq!(short_panel.right, long_panel.right);
+}
+
+#[test]
+fn bubble_visualizer_room_fits_in_bubble_and_drops_when_squeezed() {
+    for scale in [1.0, 1.25, 1.5, 2.0] {
+        let px = |v: f32| (v * scale).round();
+        let side = px(18.0);
+        let room = px(22.0);
+        assert_eq!(
+            island::bubble_visualizer_room(px(BUBBLE_MUSIC_WIDTH), side, scale, 0.0),
+            0.0,
+            "disabled visualizer reserves no room"
+        );
+        assert_eq!(
+            island::bubble_visualizer_room(px(BUBBLE_MUSIC_WIDTH), side, scale, room),
+            room,
+            "normal bubble pill keeps visualizer room at scale {scale}"
+        );
+        assert_eq!(
+            island::bubble_visualizer_room(px(36.0), side, scale, room),
+            0.0,
+            "narrow squeezed pill drops bars before overlapping the cover at scale {scale}"
+        );
+    }
+}
+
+#[test]
+#[ignore = "Native Composition objects only; verifies bubble music visualizer bars"]
+fn native_bubble_player_draws_visualizer_bars_only_when_enabled() -> Result<()> {
+    use windows::Win32::System::WinRT::{
+        CreateDispatcherQueueController, DQTAT_COM_STA, DQTYPE_THREAD_CURRENT,
+        DispatcherQueueOptions,
+    };
+    let _queue = unsafe {
+        CreateDispatcherQueueController(DispatcherQueueOptions {
+            dwSize: size_of::<DispatcherQueueOptions>() as u32,
+            threadType: DQTYPE_THREAD_CURRENT,
+            apartmentType: DQTAT_COM_STA,
+        })?
+    };
+    let gfx = Gfx::new()?;
+    let mut track = Track::default();
+    track.title = "Acoustic Curves".into();
+    track.playing = true;
+    for scale in [1.0, 1.25, 1.5, 2.0] {
+        let px = |v: f32| (v * scale).round();
+        for enabled in [false, true] {
+            let label =
+                gfx.text_brush_fitted(&track.title, scale, 11.5, true, Ink::Light, px(100.0))?;
+            let prepared = island::BubbleMusic {
+                artwork_size: px(18.0),
+                label,
+                width: px(BUBBLE_MUSIC_WIDTH),
+                visualizer_room: if enabled { px(22.0) } else { 0.0 },
+            };
+            let root = gfx.compositor.CreateContainerVisual()?;
+            let layers = root.Children()?;
+            let geometry = IslandGeometry {
+                left: 0.0,
+                top: 0.0,
+                width: prepared.width,
+                scale,
+                light: false,
+            };
+            let bars = island::draw_bubble_player(
+                &gfx,
+                &layers,
+                geometry,
+                px(22.0),
+                &track,
+                &prepared,
+                None,
+            )?;
+            assert_eq!(bars.len(), if enabled { 4 } else { 0 });
+            if enabled {
+                music_visualizer::paint_levels(&bars, [4, 16, 24, 32])?;
+                assert!((bars[3].Scale()?.Y - 1.0).abs() < 0.0001);
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn losing_a_session_closes_its_panel_without_opening_the_other() {
+    assert_eq!(
+        available_panel(Some(Island::Music), false, true, true),
+        None
+    );
+    assert_eq!(
+        available_panel(Some(Island::Usage), true, false, true),
+        None
+    );
+    // The volume slider closes when there is no output to set.
+    assert_eq!(
+        available_panel(Some(Island::Volume), true, true, false),
+        None
+    );
+    assert_eq!(
+        available_panel(Some(Island::Volume), false, false, true),
+        Some(Island::Volume)
+    );
+}
+
+#[test]
+#[ignore = "Requires Windows desktop composition"]
+fn popup_surface_builds_in_both_themes_with_and_without_transparency() -> Result<()> {
+    use windows::Win32::System::WinRT::{
+        CreateDispatcherQueueController, DQTAT_COM_STA, DQTYPE_THREAD_CURRENT,
+        DispatcherQueueOptions,
+    };
+
+    // SAFETY: The controller initializes the test thread's own queue.
+    let _queue = unsafe {
+        CreateDispatcherQueueController(DispatcherQueueOptions {
+            dwSize: size_of::<DispatcherQueueOptions>() as u32,
+            threadType: DQTYPE_THREAD_CURRENT,
+            apartmentType: DQTAT_COM_STA,
+        })?
+    };
+    let gfx = Gfx::new()?;
+    for (light, glass) in [true, false]
+        .into_iter()
+        .flat_map(|light| Glass::ALL.into_iter().map(move |glass| (light, glass)))
+    {
+        let root = gfx.compositor.CreateContainerVisual()?;
+        let theme = Theme::for_popup_look(appearance::Look {
+            material: Material::Standard,
+            light,
+            glass,
+        });
+        let geometry = IslandGeometry {
+            left: 90.0,
+            top: HEIGHT + PANEL_GAP,
+            width: 360.0,
+            scale: 1.0,
+            light,
+        };
+        popup_surface(
+            &gfx,
+            theme,
+            &root.Children()?,
+            geometry,
+            136.0,
+            geometry.px(PANEL_RADIUS),
+        )?;
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "Requires Windows composition; no windows, credentials or HTTP"]
+fn compact_usage_rings_require_a_measured_quota_including_real_zero() -> Result<()> {
+    use windows::Win32::System::WinRT::{
+        CreateDispatcherQueueController, DQTAT_COM_STA, DQTYPE_THREAD_CURRENT,
+        DispatcherQueueOptions,
+    };
+    // SAFETY: The dispatcher and off-screen visual tree belong to this thread.
+    let _queue = unsafe {
+        CreateDispatcherQueueController(DispatcherQueueOptions {
+            dwSize: size_of::<DispatcherQueueOptions>() as u32,
+            threadType: DQTYPE_THREAD_CURRENT,
+            apartmentType: DQTAT_COM_STA,
+        })?
+    };
+    let gfx = Gfx::new()?;
+    for light in [false, true] {
+        for scale in [1.0, 1.5, 2.0] {
+            let geometry = IslandGeometry {
+                left: 0.0,
+                top: 0.0,
+                width: 150.0 * scale,
+                scale,
+                light,
+            };
+            for state in [State::Loading, State::SignIn, State::Unavailable] {
+                let usage = ProviderUsage {
+                    state,
+                    ..Default::default()
+                };
+                let root = gfx.compositor.CreateContainerVisual()?;
+                let layers = root.Children()?;
+                draw_compact_usage(
+                    &gfx,
+                    &layers,
+                    geometry,
+                    HEIGHT * scale,
+                    &[(Provider::Claude, &usage, rgba(225, 123, 82, 255))],
+                )?;
+                assert_eq!(
+                    layers.Count()?,
+                    2,
+                    "unknown quota must only show its logo and dash"
+                );
+            }
+            for percent in [0, 93, 100] {
+                let usage = ProviderUsage {
+                    state: State::Ready,
+                    windows: vec![usage::Window {
+                        label: None,
+                        minutes: 300,
+                        used_percent: percent,
+                        resets_at: None,
+                    }],
+                    fetched_at: None,
+                    local_account: None,
+                };
+                let root = gfx.compositor.CreateContainerVisual()?;
+                let layers = root.Children()?;
+                draw_compact_usage(
+                    &gfx,
+                    &layers,
+                    geometry,
+                    HEIGHT * scale,
+                    &[(Provider::Claude, &usage, rgba(225, 123, 82, 255))],
+                )?;
+                assert_eq!(
+                    layers.Count()?,
+                    3,
+                    "real quota must keep its ring, even at zero"
+                );
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn a_track_between_videos_stays_shown_only_for_the_gap() {
+    use super::{TRACK_GAP, events::track_gap_left};
+    // Just gone: shown for the whole gap.
+    assert_eq!(track_gap_left(Duration::ZERO), Some(TRACK_GAP));
+    // YouTube took about 2.5 s between videos.
+    assert_eq!(
+        track_gap_left(Duration::from_millis(2_500)),
+        Some(TRACK_GAP - Duration::from_millis(2_500))
+    );
+    // A player that is really gone stops being shown.
+    assert_eq!(track_gap_left(TRACK_GAP), None);
+    assert_eq!(track_gap_left(TRACK_GAP * 2), None);
+}
+
+#[test]
+#[ignore = "Hidden compositor fixture; exercises island hover-expand without clicking"]
+fn hover_expand_arms_only_when_enabled_and_opens_when_pointer_stays_on_trigger() -> Result<()> {
+    use windows::Win32::System::WinRT::{
+        CreateDispatcherQueueController, DQTAT_COM_STA, DQTYPE_THREAD_CURRENT,
+        DispatcherQueueOptions,
+    };
+    let _queue = unsafe {
+        CreateDispatcherQueueController(DispatcherQueueOptions {
+            dwSize: size_of::<DispatcherQueueOptions>() as u32,
+            threadType: DQTYPE_THREAD_CURRENT,
+            apartmentType: DQTAT_COM_STA,
+        })?
+    };
+    let gfx = Gfx::new()?;
+    let mut bar = MenuBar::create(&gfx, false, false, false, MenuBarWidgets::default())?;
+    bar.set_visible(false)?;
+    bar.bounds = RECT {
+        left: 0,
+        top: 0,
+        right: 1920,
+        bottom: 28,
+    };
+    bar.mirror = Some(super::Mirror {
+        display: bar.bounds,
+        source: None,
+    });
+    bar.island_hits = vec![IslandHit {
+        bounds: (860.0, 0.0, 1060.0, 28.0),
+        action: IslandAction::Toggle(Island::Music),
+    }];
+
+    // Disabled by default: hovering over the trigger does not arm expansion.
+    bar.pointer_moved(&gfx, 960.0, 14.0)?;
+    assert_eq!(bar.hover_island, None);
+    assert_eq!(bar.panel, None);
+
+    // Enable hover-to-expand.
+    bar.widgets.island_hover_expand = true;
+    bar.pointer_moved(&gfx, 960.0, 14.0)?;
+    assert_eq!(bar.hover_island, Some(Island::Music));
+
+    // Moving off the trigger cancels the pending hover timer.
+    bar.pointer_moved(&gfx, 200.0, 14.0)?;
+    assert_eq!(bar.hover_island, None);
+
+    // Dwelling on the trigger and firing at the same point opens the panel.
+    bar.pointer_moved(&gfx, 960.0, 14.0)?;
+    assert_eq!(bar.hover_island, Some(Island::Music));
+    bar.island_hover_expand_at(&gfx, Island::Music, POINT { x: 200, y: 14 })?;
+    assert_eq!(bar.panel, None, "must not open if cursor left before tick");
+    bar.island_hover_expand_at(&gfx, Island::Music, POINT { x: 960, y: 14 })?;
+    assert_eq!(bar.panel, Some(Island::Music));
+    Ok(())
+}
+
+#[test]
+#[ignore = "Creates the real menu bar window"]
+fn native_the_icon_builds_in_every_look_and_opens_its_menu() -> Result<()> {
+    use anyhow::Context;
+    use windows::Win32::System::WinRT::{
+        CreateDispatcherQueueController, DQTAT_COM_STA, DQTYPE_THREAD_CURRENT,
+        DispatcherQueueOptions,
+    };
+    // SAFETY: The controller initializes the test thread's own queue.
+    let _queue = unsafe {
+        CreateDispatcherQueueController(DispatcherQueueOptions {
+            dwSize: size_of::<DispatcherQueueOptions>() as u32,
+            threadType: DQTYPE_THREAD_CURRENT,
+            apartmentType: DQTAT_COM_STA,
+        })?
+    };
+    let gfx = Gfx::new()?;
+    let mut bar = MenuBar::create(&gfx, false, false, false, MenuBarWidgets::default())?;
+    bar.picture = Some((
+        "picture".into(),
+        timphop_shell::icons::IconImage {
+            width: 1,
+            height: 1,
+            bgra: vec![255; 4],
+        },
+    ));
+    for icon in [
+        MenuBarIcon::Ring,
+        MenuBarIcon::Windows,
+        MenuBarIcon::Macos,
+        MenuBarIcon::Custom,
+    ] {
+        bar.set_widgets(
+            &gfx,
+            MenuBarWidgets {
+                icon,
+                ..MenuBarWidgets::default()
+            },
+        )?;
+        for open in [true, false] {
+            bar.set_system_menu(&gfx, open)?;
+        }
+        let (_, right, _) = bar
+            .zones
+            .iter()
+            .find(|(_, _, action)| *action == Action::SystemMenu)
+            .context("the icon opens its menu")?;
+        assert!(*right >= ICON_MARGIN + icon_side(icon));
+        assert!(bar.system_menu_origin().is_some());
+    }
+    Ok(())
+}
+
+#[test]
+fn menu_bar_icon_spacing_clears_pressed_pill_before_app_name() {
+    const {
+        assert!(ICON_MARGIN > SIDE_MARGIN);
+        assert!(ICON_MARGIN > ICON_PRESSED_INSET);
+        assert!(CIRCLE_GAP > ICON_PRESSED_INSET);
+    }
+    for icon in [
+        MenuBarIcon::Ring,
+        MenuBarIcon::Windows,
+        MenuBarIcon::Macos,
+        MenuBarIcon::Custom,
+    ] {
+        let icon_left = ICON_MARGIN;
+        let icon_right = icon_left + icon_side(icon);
+        let pill_left = icon_left - ICON_PRESSED_INSET;
+        let pill_right = icon_right + ICON_PRESSED_INSET;
+        let app_name_left = icon_right + CIRCLE_GAP;
+        assert!(pill_left > 0.0, "pressed pill must stay inside the bar");
+        assert!(
+            app_name_left > pill_right,
+            "app name must sit clear of the icon's pressed highlight"
+        );
+    }
+}
+
+#[test]
+#[ignore = "Native compositor coverage; hidden test window, no audio writes"]
+fn native_card_player_has_every_control_and_opens_the_library_under_itself() -> Result<()> {
+    use anyhow::Context;
+    use windows::Win32::System::WinRT::{
+        CreateDispatcherQueueController, DQTAT_COM_STA, DQTYPE_THREAD_CURRENT,
+        DispatcherQueueOptions,
+    };
+    let _queue = unsafe {
+        CreateDispatcherQueueController(DispatcherQueueOptions {
+            dwSize: size_of::<DispatcherQueueOptions>() as u32,
+            threadType: DQTYPE_THREAD_CURRENT,
+            apartmentType: DQTAT_COM_STA,
+        })?
+    };
+    let gfx = Gfx::new()?;
+    let mut bar = MenuBar::create(&gfx, false, false, true, MenuBarWidgets::default())?;
+    bar.set_visible(false)?;
+    bar.audio = None; // This fixture can never change the user's audio.
+    bar.status.volume = Some(Volume {
+        level: 2,
+        muted: false,
+        percent: 40,
+    });
+    let mut look = bar.look.clone().context("initial look")?;
+    look.status = bar.status;
+    look.panel = Some(Island::Music);
+    look.track = Some(Track::test_fixture());
+    look.widgets.player_style = PlayerStyle::Card;
+    for style in [IslandStyle::Notch, IslandStyle::Bubble] {
+        look.widgets.island_style = style;
+        for scale in [1.0, 1.25, 1.5, 2.0] {
+            look.scale = scale;
+            for library_open in [false, true] {
+                look.library_open = library_open;
+                bar.build(&gfx, &look)?;
+                let px = |value: f32| value * scale;
+                // Under the bar, with or without the gap of a separate popup.
+                let panel_top = px(HEIGHT);
+                let card_bottom = px(HEIGHT + PANEL_GAP + PLAYER_CARD_HEIGHT);
+                let hit = |wanted: fn(&IslandAction) -> bool| {
+                    bar.island_hits
+                        .iter()
+                        .filter(|hit| wanted(&hit.action))
+                        .map(|hit| hit.bounds)
+                        .collect::<Vec<_>>()
+                };
+                let media: Vec<_> = bar
+                    .island_hits
+                    .iter()
+                    .filter_map(|hit| match hit.action {
+                        IslandAction::Media(control) => Some(control),
+                        _ => None,
+                    })
+                    .collect();
+                for control in [
+                    MediaControl::Previous,
+                    MediaControl::PlayPause,
+                    MediaControl::Next,
+                    MediaControl::Shuffle,
+                    MediaControl::Repeat,
+                ] {
+                    assert!(media.contains(&control), "{control:?} at {scale}");
+                }
+                let library = hit(|action| matches!(action, IslandAction::ToggleLibrary));
+                let mute = hit(|action| matches!(action, IslandAction::Mute));
+                let volume = hit(|action| matches!(action, IslandAction::Volume(_)));
+                assert_eq!((library.len(), mute.len(), volume.len()), (1, 1, 1));
+                // Every control of the card stays on the card, and none overlap.
+                let mut controls: Vec<_> = bar
+                    .island_hits
+                    .iter()
+                    .filter(|hit| {
+                        matches!(
+                            hit.action,
+                            IslandAction::Media(_)
+                                | IslandAction::ToggleLibrary
+                                | IslandAction::Mute
+                                | IslandAction::Volume(_)
+                        )
+                    })
+                    .map(|hit| hit.bounds)
+                    .collect();
+                for &(left, top, right, bottom) in &controls {
+                    assert!(left >= bar.panel_span.left && right <= bar.panel_span.right);
+                    assert!(top >= panel_top - 0.5 && bottom <= card_bottom + 0.5);
+                }
+                controls.sort_by(|a, b| a.0.total_cmp(&b.0));
+                for (index, a) in controls.iter().enumerate() {
+                    for b in &controls[index + 1..] {
+                        let apart = a.2 <= b.0 || b.2 <= a.0 || a.3 <= b.1 || b.3 <= a.1;
+                        assert!(apart, "{a:?} overlaps {b:?} at {scale}");
+                    }
+                }
+                // A right click on the player's part of the bar offers its
+                // menu; one on the open card does not.
+                let (left, top, right, bottom) = bar
+                    .island_hits
+                    .iter()
+                    .find(|hit| matches!(hit.action, IslandAction::Toggle(Island::Music)))
+                    .context("the player's part of the island")?
+                    .bounds;
+                let (section, anchor) = bar
+                    .island_section_at((left + right) / 2.0, (top + bottom) / 2.0)
+                    .context("the player's menu")?;
+                assert_eq!(section, IslandSection::Player);
+                assert!(anchor.y > bar.bounds.top);
+                let (left, top, right, bottom) = library[0];
+                assert!(
+                    bar.island_section_at((left + right) / 2.0, (top + bottom) / 2.0)
+                        .is_none()
+                );
+                let slider = bar.volume_controls.as_ref().context("card volume")?;
+                assert!(slider.horizontal && slider.value.is_none());
+                assert_eq!(slider.position_percent, Some(40));
+                // The drawer opens under the card; the card stays a card.
+                assert_eq!(
+                    look.panel_height(),
+                    PLAYER_CARD_HEIGHT + if library_open { LIBRARY_HEIGHT } else { 0.0 }
+                );
+                let search = hit(|action| matches!(action, IslandAction::FocusSearch));
+                assert_eq!(search.len(), usize::from(library_open));
+                for (_, top, _, bottom) in search {
+                    assert!(top >= px(HEIGHT + PLAYER_CARD_HEIGHT));
+                    assert!(bottom <= px(HEIGHT + PANEL_GAP + look.panel_height()) + 0.5);
+                }
+            }
+        }
+    }
+    Ok(())
+}
