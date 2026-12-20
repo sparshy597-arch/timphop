@@ -514,3 +514,238 @@ impl MenuBar {
         }
         if self.pending_volume == Some(percent)
             || (self.pending_volume.is_none()
+                && self
+                    .status
+                    .volume
+                    .is_some_and(|v| v.percent == percent && !v.muted))
+        {
+            return;
+        }
+        let arm = self.pending_volume.is_none();
+        self.pending_volume = Some(percent);
+        if arm {
+            // At most 30 endpoint writes/second during dragging; no idle timer.
+            unsafe {
+                SetTimer(Some(self.hwnd), VOLUME_TIMER, 33, None);
+            }
+        }
+    }
+
+    pub fn flush_volume(&mut self) -> Result<()> {
+        // SAFETY: Our own short-lived drag timer.
+        unsafe {
+            let _ = KillTimer(Some(self.hwnd), VOLUME_TIMER);
+        }
+        if let Some(percent) = self.pending_volume.take()
+            && let Some(audio) = &mut self.audio
+        {
+            audio.set_percent(percent)?;
+        }
+        Ok(())
+    }
+
+    pub fn release_volume(&mut self, point: Option<(f32, f32)>) -> Result<bool> {
+        let Some(span) = self.volume_drag.take() else {
+            return Ok(point.is_some() && std::mem::take(&mut self.suppress_volume_release));
+        };
+        self.suppress_volume_release = true;
+        if let Some((x, y)) = point {
+            self.queue_volume(span, x, y);
+        }
+        // Clear state first: ReleaseCapture posts a capture-lost notification.
+        unsafe {
+            if GetCapture() == self.hwnd {
+                let _ = ReleaseCapture();
+            }
+        }
+        if let Err(error) = self.flush_volume() {
+            timphop_shell::log::line(&format!("ajustar volumen: {error:#}"));
+        }
+        self.volume_target = None;
+        Ok(true)
+    }
+}
+
+pub(super) fn primary_button_pressed() -> bool {
+    use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_SWAPBUTTON};
+    unsafe {
+        let primary = if GetSystemMetrics(SM_SWAPBUTTON) == 0 {
+            0x01
+        } else {
+            0x02
+        };
+        windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState(primary) < 0
+    }
+}
+
+pub(super) fn volume_percent(span: VolumeTrack, x: f32, y: f32) -> u8 {
+    let at = if span.horizontal { x } else { y };
+    let length = span.end - span.start;
+    if length == 0.0 || !at.is_finite() {
+        return 0;
+    }
+    (((at - span.start) / length).clamp(0.0, 1.0) * 100.0).round() as u8
+}
+
+/// The volume capsule centred under the speaker icon at `center`, kept on
+/// screen.
+pub(super) fn volume_span_under(center: f32, width: f32, scale: f32) -> Span {
+    let px = |value: f32| (value * scale).round();
+    let capsule = px(44.0);
+    let margin = px(8.0);
+    let left = (center - capsule / 2.0)
+        .round()
+        .clamp(margin, (width - margin - capsule).max(margin));
+    Span {
+        left,
+        right: left + capsule,
+    }
+}
+
+/// Prefer the player's right edge, then its left. On narrow displays reserve
+/// space for the capsule instead of covering the progress or playback buttons.
+pub(super) fn volume_popover_layout(panel: Span, width: f32, scale: f32) -> (Span, Span) {
+    let px = |value: f32| (value * scale).round();
+    let margin = px(12.0).min(width / 10.0);
+    let available = (width - margin * 2.0).max(0.0);
+    let capsule = px(44.0).min(available / 3.0);
+    let gap = px(8.0).min(available / 10.0);
+    let player_width = panel.width().min((available - capsule - gap).max(0.0));
+    let mut left = panel
+        .left
+        .clamp(margin, (width - margin - player_width).max(margin));
+    let volume_left = if left + player_width + gap + capsule <= width - margin {
+        left + player_width + gap
+    } else if left - gap - capsule >= margin {
+        left - gap - capsule
+    } else {
+        left = (width - margin - player_width - gap - capsule).max(margin);
+        left + player_width + gap
+    };
+    (
+        Span {
+            left,
+            right: left + player_width,
+        },
+        Span {
+            left: volume_left,
+            right: volume_left + capsule,
+        },
+    )
+}
+
+pub(super) fn media_time(seconds: u64) -> String {
+    if seconds >= 3600 {
+        format!(
+            "{}:{:02}:{:02}",
+            seconds / 3600,
+            seconds / 60 % 60,
+            seconds % 60
+        )
+    } else {
+        format!("{}:{:02}", seconds / 60, seconds % 60)
+    }
+}
+
+pub(super) fn same_volume_indicator(old: Option<Volume>, new: Option<Volume>) -> bool {
+    old.map(|v| (v.level, v.muted)) == new.map(|v| (v.level, v.muted))
+}
+
+impl LibraryViewport {
+    pub(super) fn thumb_offset(&self, scroll: f32) -> f32 {
+        pill_thumb_offset(scroll, self.maximum, self.track_height, self.thumb_height)
+    }
+
+    pub(super) fn needs_rewindow(&self, scroll: f32) -> bool {
+        if self.total_rows == 0 || self.row_logical <= 0.0 {
+            return false;
+        }
+        let first_vis = (scroll / self.row_logical).floor().max(0.0) as usize;
+        let last_vis = ((scroll + self.viewport_logical) / self.row_logical)
+            .ceil()
+            .max(1.0) as usize;
+        let near_top = self.window_start > 0 && first_vis <= self.window_start + 1;
+        let near_bottom = self.window_end < self.total_rows && last_vis + 1 >= self.window_end;
+        near_top || near_bottom
+    }
+}
+
+/// Computes the sliding virtualized row range `[start, end)` around the current
+/// scroll position with `overscan` buffer rows above and below the viewport.
+pub(super) fn virtual_window(
+    scroll_logical: f32,
+    viewport_logical: f32,
+    row_logical: f32,
+    total_rows: usize,
+    overscan: usize,
+) -> (usize, usize) {
+    if total_rows == 0 || row_logical <= 0.0 {
+        return (0, 0);
+    }
+    let first_visible = (scroll_logical / row_logical).floor().max(0.0) as usize;
+    let visible_count = (viewport_logical / row_logical).ceil().max(1.0) as usize;
+    let start = first_visible.saturating_sub(overscan).min(total_rows);
+    let end = first_visible
+        .saturating_add(visible_count)
+        .saturating_add(overscan)
+        .min(total_rows);
+    (start, end)
+}
+
+pub(super) fn pill_thumb_offset(
+    scroll: f32,
+    maximum: f32,
+    track_height: f32,
+    thumb_height: f32,
+) -> f32 {
+    if maximum <= 0.0 || !scroll.is_finite() {
+        return 0.0;
+    }
+    let travel = (track_height - thumb_height).max(0.0);
+    ((scroll / maximum).clamp(0.0, 1.0) * travel).round()
+}
+
+pub(super) fn pill_scroll_for_y(
+    y: f32,
+    window_track_top: f32,
+    track_height: f32,
+    thumb_height: f32,
+    grab_offset: f32,
+    maximum: f32,
+) -> f32 {
+    let travel = (track_height - thumb_height).max(0.0);
+    if travel <= 0.0 || maximum <= 0.0 || !y.is_finite() {
+        return 0.0;
+    }
+    let ratio = ((y - window_track_top - grab_offset) / travel).clamp(0.0, 1.0);
+    ratio * maximum
+}
+
+#[cfg(test)]
+mod library_scroll_tests {
+    use super::*;
+
+    #[test]
+    fn virtual_window_bounds_large_libraries_to_small_slice() {
+        assert_eq!(virtual_window(0.0, 200.0, 42.0, 5_000, 6), (0, 11));
+        assert_eq!(virtual_window(4200.0, 200.0, 42.0, 5_000, 6), (94, 111));
+        assert_eq!(
+            virtual_window(210_000.0, 200.0, 42.0, 5_000, 6),
+            (4994, 5000)
+        );
+        assert_eq!(virtual_window(0.0, 200.0, 42.0, 3, 6), (0, 3));
+    }
+
+    #[test]
+    fn pill_thumb_offset_and_drag_round_trip() {
+        let track = 180.0;
+        let thumb = 36.0;
+        let max = 1200.0;
+        assert_eq!(pill_thumb_offset(0.0, max, track, thumb), 0.0);
+        assert_eq!(pill_thumb_offset(max, max, track, thumb), track - thumb);
+        let mid_off = pill_thumb_offset(600.0, max, track, thumb);
+        assert_eq!(mid_off, 72.0);
+        let recovered = pill_scroll_for_y(100.0 + mid_off + 18.0, 100.0, track, thumb, 18.0, max);
+        assert!((recovered - 600.0).abs() < 1.0);
+    }
+}
