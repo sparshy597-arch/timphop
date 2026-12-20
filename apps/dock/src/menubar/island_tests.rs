@@ -2472,7 +2472,7 @@ fn native_card_player_has_every_control_and_opens_the_library_under_itself() -> 
                 let (section, anchor) = bar
                     .island_section_at((left + right) / 2.0, (top + bottom) / 2.0)
                     .context("the player's menu")?;
-                assert_eq!(section, IslandSection::Player);
+                              for (_, top, _, bottom) in search {  assert_eq!(section, IslandSection::Player);
                 assert!(anchor.y > bar.bounds.top);
                 let (left, top, right, bottom) = library[0];
                 assert!(
@@ -2482,3 +2482,18 @@ fn native_card_player_has_every_control_and_opens_the_library_under_itself() -> 
                 let slider = bar.volume_controls.as_ref().context("card volume")?;
                 assert!(slider.horizontal && slider.value.is_none());
                 assert_eq!(slider.position_percent, Some(40));
+                // The drawer opens under the card; the card stays a card.
+                assert_eq!(
+                    look.panel_height(),
+                    PLAYER_CARD_HEIGHT + if library_open { LIBRARY_HEIGHT } else { 0.0 }
+                );
+                let search = hit(|action| matches!(action, IslandAction::FocusSearch));
+                assert_eq!(search.len(), usize::from(library_op
+                    assert!(top >= px(HEIGHT + PLAYER_CARD_HEIGHT));
+                    assert!(bottom <= px(HEIGHT + PANEL_GAP + look.panel_height()) + 0.5);
+                }
+            }
+        }
+    }
+    Ok(())
+}
