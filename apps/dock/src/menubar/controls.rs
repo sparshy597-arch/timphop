@@ -1,0 +1,516 @@
+//! Pointer gestures inside the popups: seeking, volume dragging and
+//! scrolling the usage list.
+
+use anyhow::Result;
+use timphop_shell::status::Volume;
+use std::time::{Duration, Instant};
+use windows::Win32::{
+    Foundation::POINT,
+    UI::{
+        Input::KeyboardAndMouse::{GetCapture, ReleaseCapture, SetCapture},
+        WindowsAndMessaging::{KillTimer, SetTimer},
+    },
+};
+use windows_numerics::Vector3;
+
+use crate::gfx::Gfx;
+
+use super::{
+    Island, IslandAction, LibraryDrag, LibraryViewport, MenuBar, PROGRESS_TIMER, SeekGesture, Span,
+    VOLUME_TIMER, VolumeTrack,
+};
+
+impl MenuBar {
+    pub(super) fn sync_progress_watch(&mut self) {
+        let shown = self.music_popup_shown() || self.mirrors.iter().any(MenuBar::music_popup_shown);
+        if let Some(media) = &self.media {
+            media.show_progress(shown);
+        }
+        let ticking = shown
+            && self.progress_controls.is_some()
+            && (self
+                .seek_gesture
+                .as_ref()
+                .is_some_and(|gesture| gesture.pending.is_some())
+                || self
+                    .look
+                    .as_ref()
+                    .and_then(|look| look.track.as_ref())
+                    .and_then(|track| track.timeline)
+                    .is_some_and(|timeline| timeline.advancing(Instant::now())));
+        if ticking != self.progress_timer {
+            // This timer only advances cached position/time labels while the
+            // player popup is visible. No API calls, artwork reads or polling.
+            unsafe {
+                self.progress_timer = if ticking {
+                    SetTimer(Some(self.hwnd), PROGRESS_TIMER, 1000, None) != 0
+                } else {
+                    let _ = KillTimer(Some(self.hwnd), PROGRESS_TIMER);
+                    false
+                };
+            }
+        }
+    }
+
+    /// Whether this bar shows the music popup now.
+    pub(super) fn music_popup_shown(&self) -> bool {
+        self.panel == Some(Island::Music) && self.visible && (!self.auto_hide || self.revealed)
+    }
+
+    pub fn progress_tick(&mut self, gfx: &Gfx) -> Result<()> {
+        let stale = self.seek_gesture.as_ref().is_some_and(|gesture| {
+            self.look
+                .as_ref()
+                .and_then(|look| look.track.as_ref())
+                .is_none_or(|track| !track.same_seek_target(&gesture.track))
+                || gesture.pending.is_some_and(|(serial, until)| {
+                    Instant::now() >= until
+                        || self.media.as_ref().is_none_or(|watch| {
+                            gesture.settled(
+                                self.look.as_ref().and_then(|look| look.track.as_ref()),
+                                watch.seek_result(serial),
+                                Instant::now(),
+                            )
+                        })
+                })
+        });
+        if stale {
+            self.cancel_progress();
+        }
+        if let Some(timeline) = self
+            .look
+            .as_ref()
+            .and_then(|look| look.track.as_ref())
+            .and_then(|track| track.timeline)
+            && let Some(controls) = &mut self.progress_controls
+        {
+            let preview = self
+                .seek_gesture
+                .as_ref()
+                .and_then(|gesture| {
+                    gesture
+                        .track
+                        .timeline
+                        .map(|timeline| timeline.preview(gesture.fraction))
+                })
+                .unwrap_or(timeline);
+            controls.paint(gfx, preview, Instant::now())?;
+        }
+        self.sync_progress_watch();
+        Ok(())
+    }
+
+    pub(super) fn seeking(&self) -> bool {
+        self.seek_gesture
+            .as_ref()
+            .is_some_and(|gesture| gesture.pending.is_none())
+    }
+    pub fn press_progress(&mut self, gfx: &Gfx, x: f32, y: f32) -> Result<bool> {
+        self.suppress_seek_release = false;
+        let Some(span) = self.island_hits.iter().find_map(|hit| match hit.action {
+            IslandAction::Seek(span) if hit.at(x, y) => Some(span),
+            _ => None,
+        }) else {
+            return Ok(false);
+        };
+        let Some(track) = self
+            .look
+            .as_ref()
+            .and_then(|look| look.track.as_ref())
+            .filter(|track| track.seekable())
+            .cloned()
+        else {
+            return Ok(false);
+        };
+        let Some(fraction) = span.fraction(x) else {
+            return Ok(false);
+        };
+        self.release_volume(None)?;
+        self.seek_gesture = Some(SeekGesture {
+            span,
+            track,
+            fraction,
+            pending: None,
+        });
+        unsafe {
+            SetCapture(self.hwnd);
+        }
+        self.progress_tick(gfx)?;
+        Ok(true)
+    }
+    pub(super) fn move_progress(&mut self, x: f32) {
+        if let Some(gesture) = &mut self.seek_gesture
+            && gesture.pending.is_none()
+            && let Some(fraction) = gesture.span.fraction(x)
+        {
+            gesture.fraction = fraction;
+        }
+    }
+    pub fn release_progress(&mut self, x: Option<f32>) -> bool {
+        if !self.seeking() {
+            return x.is_some() && std::mem::take(&mut self.suppress_seek_release);
+        }
+        if let Some(x) = x {
+            self.move_progress(x);
+        }
+        let gesture = self.seek_gesture.take();
+        self.suppress_seek_release = true;
+        // Clear the gesture before ReleaseCapture can notify its owner.
+        unsafe {
+            if GetCapture() == self.hwnd {
+                let _ = ReleaseCapture();
+            }
+        }
+        if x.is_some_and(f32::is_finite)
+            && let Some(mut gesture) = gesture
+            && self
+                .look
+                .as_ref()
+                .and_then(|look| look.track.as_ref())
+                .is_some_and(|track| track.same_seek_target(&gesture.track))
+            && let Some(serial) = self
+                .media
+                .as_ref()
+                .and_then(|watch| watch.seek(&gesture.track, gesture.fraction))
+        {
+            gesture.pending = Some((serial, Instant::now() + Duration::from_secs(5)));
+            self.seek_gesture = Some(gesture);
+        }
+        true
+    }
+    pub(super) fn cancel_progress(&mut self) {
+        self.release_progress(None);
+        self.seek_gesture = None;
+    }
+
+    pub fn press_volume(&mut self, gfx: &Gfx, x: f32, y: f32) -> Result<()> {
+        self.suppress_volume_release = false;
+        let Some(hit) = self
+            .island_hits
+            .iter()
+            .find(|hit| hit.at(x, y) && matches!(hit.action, IslandAction::Volume(_)))
+        else {
+            return Ok(());
+        };
+        let IslandAction::Volume(span) = hit.action else {
+            return Ok(());
+        };
+        self.volume_drag = Some(span);
+        // SAFETY: Capture only for a live slider drag, never to activate the bar.
+        unsafe {
+            SetCapture(self.hwnd);
+        }
+        self.queue_volume(span, x, y);
+        self.paint_volume_preview(gfx)
+    }
+
+    pub fn scroll_usage_at(&mut self, gfx: &Gfx, point: POINT, delta: i16) -> Result<bool> {
+        if !self.visible || (self.auto_hide && !self.revealed) || delta == 0 {
+            return Ok(false);
+        }
+        let (x, y) = (
+            (point.x - self.bounds.left) as f32,
+            (point.y - self.bounds.top) as f32,
+        );
+        if let Some(viewport) = &self.library_viewport {
+            let (left, top, right, bottom) = viewport.bounds;
+            if x >= left && x < right && y >= top && y < bottom {
+                return self.scroll_library(gfx, -f32::from(delta) / 120.0 * 48.0);
+            }
+        }
+        let Some(viewport) = &self.usage_viewport else {
+            return Ok(false);
+        };
+        let (left, top, right, bottom) = viewport.bounds;
+        if x < left || x >= right || y < top || y >= bottom {
+            return Ok(false);
+        }
+        self.scroll_usage(-f32::from(delta) / 120.0 * 48.0)
+    }
+
+    pub(super) fn scroll_library(&mut self, gfx: &Gfx, delta: f32) -> Result<bool> {
+        let Some(viewport) = &self.library_viewport else {
+            return Ok(false);
+        };
+        let next = (self.library_scroll + delta).clamp(0.0, viewport.maximum);
+        self.apply_library_scroll(gfx, next)?;
+        Ok(true)
+    }
+
+    pub(super) fn apply_library_scroll(&mut self, gfx: &Gfx, next: f32) -> Result<()> {
+        let Some(viewport) = &self.library_viewport else {
+            return Ok(());
+        };
+        let clamped = next.clamp(0.0, viewport.maximum);
+        if (clamped - self.library_scroll).abs() < f32::EPSILON {
+            return Ok(());
+        }
+        self.library_scroll = clamped;
+        let needs_rewindow = viewport.needs_rewindow(clamped);
+        if needs_rewindow && let Some(look) = self.look.clone() {
+            // Seamlessly shift the virtualized row window without replaying open animations.
+            self.build(gfx, &look)?;
+            self.progress_tick(gfx)?;
+            return Ok(());
+        }
+        self.position_library_body()
+    }
+
+    pub(super) fn ensure_library_row_visible(&mut self, index: usize) {
+        let Some(viewport) = &self.library_viewport else {
+            return;
+        };
+        let row_top = index as f32 * viewport.row_logical;
+        let row_bottom = row_top + viewport.row_logical;
+        if row_top < self.library_scroll {
+            self.library_scroll = row_top.clamp(0.0, viewport.maximum);
+        } else if row_bottom > self.library_scroll + viewport.viewport_logical {
+            self.library_scroll =
+                (row_bottom - viewport.viewport_logical).clamp(0.0, viewport.maximum);
+        }
+    }
+
+    pub fn press_library_scroll(&mut self, gfx: &Gfx, x: f32, y: f32) -> Result<bool> {
+        self.suppress_library_release = false;
+        let Some(viewport) = &self.library_viewport else {
+            return Ok(false);
+        };
+        let (left, top, right, bottom) = viewport.track_bounds;
+        if x < left || x >= right || y < top || y >= bottom {
+            return Ok(false);
+        }
+        let thumb_top = viewport.window_track_top + viewport.thumb_offset(self.library_scroll);
+        let on_thumb = y >= thumb_top && y <= thumb_top + viewport.thumb_height;
+        let grab_offset = if on_thumb {
+            y - thumb_top
+        } else {
+            viewport.thumb_height * 0.5
+        };
+        let jump_scroll = if on_thumb {
+            None
+        } else {
+            Some(pill_scroll_for_y(
+                y,
+                viewport.window_track_top,
+                viewport.track_height,
+                viewport.thumb_height,
+                grab_offset,
+                viewport.maximum,
+            ))
+        };
+        self.release_volume(None)?;
+        self.library_drag = Some(LibraryDrag { grab_offset });
+        // SAFETY: Capture only for a live scrollbar drag, never to activate the bar.
+        unsafe {
+            SetCapture(self.hwnd);
+        }
+        if let Some(target) = jump_scroll {
+            self.apply_library_scroll(gfx, target)?;
+        }
+        self.position_library_body()?;
+        Ok(true)
+    }
+
+    pub(super) fn drag_library_scroll(&mut self, gfx: &Gfx, y: f32) -> Result<bool> {
+        let Some(drag) = self.library_drag else {
+            return Ok(false);
+        };
+        let Some(viewport) = &self.library_viewport else {
+            return Ok(false);
+        };
+        let target = pill_scroll_for_y(
+            y,
+            viewport.window_track_top,
+            viewport.track_height,
+            viewport.thumb_height,
+            drag.grab_offset,
+            viewport.maximum,
+        );
+        self.apply_library_scroll(gfx, target)?;
+        Ok(true)
+    }
+
+    pub fn release_library_scroll(&mut self, gfx: &Gfx, y: Option<f32>) -> Result<bool> {
+        let Some(drag) = self.library_drag.take() else {
+            return Ok(y.is_some() && std::mem::take(&mut self.suppress_library_release));
+        };
+        self.suppress_library_release = true;
+        if let Some(y) = y
+            && let Some(viewport) = &self.library_viewport
+        {
+            let target = pill_scroll_for_y(
+                y,
+                viewport.window_track_top,
+                viewport.track_height,
+                viewport.thumb_height,
+                drag.grab_offset,
+                viewport.maximum,
+            );
+            let _ = self.apply_library_scroll(gfx, target);
+        }
+        // SAFETY: Clear state before ReleaseCapture can post WM_CAPTURECHANGED.
+        unsafe {
+            if GetCapture() == self.hwnd {
+                let _ = ReleaseCapture();
+            }
+        }
+        let _ = self.position_library_body();
+        Ok(true)
+    }
+
+    pub fn press_library_search(&mut self, gfx: &Gfx, x: f32, y: f32) -> Result<bool> {
+        self.suppress_search_release = false;
+        let Some(hit) = self.library_search_hit else {
+            return Ok(false);
+        };
+        let (left, top, right, bottom) = hit.bounds;
+        if x < left || x >= right || y < top || y >= bottom {
+            return Ok(false);
+        }
+        self.release_volume(None)?;
+        self.release_library_scroll(gfx, None)?;
+        self.library_search_focused = true;
+        if self.mirror.is_none() {
+            self.focus_music();
+        }
+        let now = Instant::now();
+        let double_click = self.last_search_click.is_some_and(|(at, prev_x)| {
+            now.saturating_duration_since(at) <= Duration::from_millis(450)
+                && (x - prev_x).abs() <= 6.0
+        });
+        if double_click && !self.library_search.is_empty() {
+            self.library_search.select_all();
+            self.last_search_click = None;
+            self.suppress_search_release = true;
+            self.refresh(gfx)?;
+            return Ok(true);
+        }
+        self.last_search_click = Some((now, x));
+        let query = self.library_search.text();
+        let local_x = (x - hit.text_left + hit.scroll_x).max(0.0);
+        let pos = gfx
+            .hit_test_text_utf16(&query, hit.scale, 11.5, local_x)
+            .unwrap_or(0);
+        // SAFETY: Read-only shift key state check for Shift+Click selection.
+        let shift = unsafe { windows::Win32::UI::Input::KeyboardAndMouse::GetKeyState(0x10) } < 0;
+        self.library_search.set_caret_utf16(pos, shift);
+        self.library_search_drag = true;
+        // SAFETY: Capture only for live text-selection dragging.
+        unsafe {
+            SetCapture(self.hwnd);
+        }
+        self.refresh(gfx)?;
+        Ok(true)
+    }
+
+    pub(super) fn drag_library_search(&mut self, gfx: &Gfx, x: f32) -> Result<bool> {
+        if !self.library_search_drag {
+            return Ok(false);
+        }
+        let Some(hit) = self.library_search_hit else {
+            return Ok(false);
+        };
+        let query = self.library_search.text();
+        let local_x = (x - hit.text_left + hit.scroll_x).max(0.0);
+        let pos = gfx
+            .hit_test_text_utf16(&query, hit.scale, 11.5, local_x)
+            .unwrap_or(0);
+        let before = self.library_search.clone();
+        self.library_search.set_caret_utf16(pos, true);
+        if self.library_search != before {
+            self.refresh(gfx)?;
+        }
+        Ok(true)
+    }
+
+    pub fn release_library_search(&mut self, gfx: &Gfx, x: Option<f32>) -> Result<bool> {
+        if !self.library_search_drag {
+            return Ok(x.is_some() && std::mem::take(&mut self.suppress_search_release));
+        }
+        if let Some(x) = x {
+            let _ = self.drag_library_search(gfx, x);
+        }
+        self.library_search_drag = false;
+        self.suppress_search_release = true;
+        // SAFETY: Clear state before ReleaseCapture can post WM_CAPTURECHANGED.
+        unsafe {
+            if GetCapture() == self.hwnd {
+                let _ = ReleaseCapture();
+            }
+        }
+        Ok(true)
+    }
+
+    pub(super) fn position_library_body(&mut self) -> Result<()> {
+        let Some(viewport) = &self.library_viewport else {
+            return Ok(());
+        };
+        let offset = (self.library_scroll * viewport.scale).round();
+        viewport
+            .content
+            .SetOffset(Vector3::new(0.0, -offset, 0.0))?;
+        let thumb_y = viewport.track_top + viewport.thumb_offset(self.library_scroll);
+        viewport
+            .thumb
+            .SetOffset(Vector3::new(viewport.thumb_x, thumb_y, 0.0))?;
+        viewport.thumb.SetOpacity(if self.library_drag.is_some() {
+            1.0
+        } else {
+            0.78
+        })?;
+        Ok(())
+    }
+
+    pub(super) fn scroll_usage(&mut self, delta: f32) -> Result<bool> {
+        let Some(viewport) = &self.usage_viewport else {
+            return Ok(false);
+        };
+        let next = (self.usage_scroll + delta).clamp(0.0, viewport.maximum);
+        if next != self.usage_scroll {
+            self.usage_scroll = next;
+            self.position_usage_body()?;
+        }
+        Ok(true)
+    }
+
+    pub(super) fn position_usage_body(&mut self) -> Result<()> {
+        let Some(viewport) = &self.usage_viewport else {
+            return Ok(());
+        };
+        let offset = (self.usage_scroll * viewport.scale).round();
+        viewport
+            .content
+            .SetOffset(Vector3::new(0.0, -offset, 0.0))?;
+        viewport
+            .up
+            .SetOpacity(if self.usage_scroll > 0.0 { 0.8 } else { 0.22 })?;
+        viewport
+            .down
+            .SetOpacity(if self.usage_scroll < viewport.maximum {
+                0.8
+            } else {
+                0.22
+            })?;
+        Ok(())
+    }
+
+    pub(super) fn paint_volume_preview(&mut self, gfx: &Gfx) -> Result<()> {
+        if let Some(percent) = self.volume_target
+            && let Some(controls) = &mut self.volume_controls
+        {
+            controls.paint(gfx, percent)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn queue_volume(&mut self, span: VolumeTrack, x: f32, y: f32) {
+        let percent = volume_percent(span, x, y);
+        self.volume_target = Some(percent);
+        if let Some(controls) = &mut self.volume_controls {
+            // Optimistic GPU-only feedback is independent of endpoint latency.
+            // Audio writes still proceed if device loss interrupts this paint;
+            // the existing graphics heartbeat owns recovery.
+            let _ = controls.move_to(percent);
+        }
+        if self.pending_volume == Some(percent)
+            || (self.pending_volume.is_none()
