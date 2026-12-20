@@ -754,3 +754,681 @@ fn native_bluetooth_indicator_appears_only_for_an_enabled_system_radio() -> Resu
             .iter()
             .any(|(_, _, action)| *action == Action::Bluetooth)
     );
+    Ok(())
+}
+
+#[test]
+#[ignore = "Native popup layout/input regression; hidden window, no audio writes"]
+fn native_popup_overflow_and_layout_changes_keep_input_in_sync() -> Result<()> {
+    use anyhow::Context;
+    use windows::Win32::System::WinRT::{
+        CreateDispatcherQueueController, DQTAT_COM_STA, DQTYPE_THREAD_CURRENT,
+        DispatcherQueueOptions,
+    };
+    // SAFETY: All composition objects stay on this test's STA thread.
+    let _queue = unsafe {
+        CreateDispatcherQueueController(DispatcherQueueOptions {
+            dwSize: size_of::<DispatcherQueueOptions>() as u32,
+            threadType: DQTYPE_THREAD_CURRENT,
+            apartmentType: DQTAT_COM_STA,
+        })?
+    };
+    let gfx = Gfx::new()?;
+    let mut bar = MenuBar::create(&gfx, false, false, true, MenuBarWidgets::default())?;
+    bar.set_visible(false)?;
+    bar.audio = None;
+    let mut look = bar.look.clone().context("initial look")?;
+    look.screen = RECT {
+        left: -1920,
+        top: -768,
+        right: 0,
+        bottom: 0,
+    };
+    look.track = None;
+    look.panel = Some(Island::Usage);
+    look.usage_enabled = true;
+    look.active_providers.0.fill(true);
+    for provider in Provider::ALL {
+        look.usage.providers[provider as usize] = ProviderUsage {
+            state: State::Ready,
+            windows: [300, 10_080]
+                .into_iter()
+                .map(|minutes| usage::Window {
+                    label: None,
+                    minutes,
+                    used_percent: 30,
+                    resets_at: None,
+                })
+                .collect(),
+            fetched_at: Some(std::time::SystemTime::now()),
+            local_account: None,
+        };
+    }
+    let opencode = &mut look.usage.providers[Provider::OpenCode as usize];
+    opencode.windows.push(usage::Window {
+        label: None,
+        minutes: 43_200,
+        used_percent: 10,
+        resets_at: None,
+    });
+    for style in [IslandStyle::Notch, IslandStyle::Bubble] {
+        look.widgets.island_style = style;
+        for scale in [1.0, 1.5, 2.0] {
+            look.scale = scale;
+            for light in [false, true] {
+                look.light = light;
+                bar.usage_scroll = 0.0;
+                bar.build(&gfx, &look)?;
+                assert!(bar.visual_height <= 769, "popup must fit a 768 px display");
+                if scale == 1.0 {
+                    assert!(bar.usage_viewport.is_none());
+                    continue;
+                }
+                let viewport = bar
+                    .usage_viewport
+                    .as_ref()
+                    .context("overflow needs a viewport")?;
+                let bounds = viewport.bounds;
+                let maximum = viewport.maximum;
+                assert!(maximum > 0.0);
+                let body = viewport.content.clone();
+                let down = viewport.down.clone();
+                let root = bar.surface.Children()?.First()?.Current()?;
+                for _ in 0..20 {
+                    assert!(bar.scroll_usage(48.0)?);
+                }
+                assert_eq!(bar.surface.Children()?.First()?.Current()?, root);
+                assert_eq!(bar.usage_scroll, maximum);
+                assert_eq!(body.Offset()?.Y, -(maximum * scale).round());
+                assert_eq!(down.Opacity()?, 0.22);
+                let up = bar
+                    .island_hits
+                    .iter()
+                    .find(|hit| matches!(hit.action, IslandAction::ScrollUsage(-1)))
+                    .context("scroll up button")?;
+                let (left, top, right, bottom) = up.bounds;
+                assert!(
+                    left >= bounds.0 && top >= bounds.1 && right <= bounds.2 && bottom <= bounds.3
+                );
+                bar.click(&gfx, (left + right) / 2.0, (top + bottom) / 2.0)?;
+                assert!(bar.usage_scroll < maximum);
+                assert_eq!(bar.surface.Children()?.First()?.Current()?, root);
+                assert!(bar.scroll_usage(-10_000.0)?);
+                assert_eq!(bar.usage_scroll, 0.0);
+            }
+        }
+    }
+    // A busy refresh is not another active input target.
+    look.usage_refreshing = true;
+    bar.build(&gfx, &look)?;
+    assert!(
+        !bar.island_hits
+            .iter()
+            .any(|hit| matches!(hit.action, IslandAction::Refresh))
+    );
+    look.usage_refreshing = false;
+    bar.scroll_usage(10_000.0)?;
+    look.active_providers.0.fill(false);
+    look.active_providers.0[Provider::Codex as usize] = true;
+    bar.build(&gfx, &look)?;
+    assert_eq!(bar.usage_scroll, 0.0); // A refresh that removes rows clamps the offset.
+    assert!(bar.usage_viewport.is_none());
+
+    look.panel = Some(Island::Music);
+    look.track = Some(Track::test_fixture());
+    bar.panel = look.panel;
+    bar.status.volume = Some(Volume {
+        level: 2,
+        muted: false,
+        percent: 50,
+    });
+    look.status = bar.status;
+    bar.apply_look(&gfx, look.clone())?;
+    bar.apply_volume_reading(
+        &gfx,
+        Some(Volume {
+            level: 0,
+            muted: true,
+            percent: 0,
+        }),
+    )?;
+    // Mute/glyph changes render the current snapshot; a full refresh would
+    // replace this monitor and scan live processes/system status again.
+    assert!(
+        bar.look
+            .as_ref()
+            .is_some_and(|current| current.screen == look.screen
+                && current.status.volume.is_some_and(|volume| volume.muted))
+    );
+    let span = bar
+        .island_hits
+        .iter()
+        .find_map(|hit| match hit.action {
+            IslandAction::Volume(span) => Some(span),
+            _ => None,
+        })
+        .context("slider")?;
+    bar.volume_drag = Some(span); // Never capture the user's mouse in a test.
+    bar.queue_volume(span, 0.0, span.end);
+    look.scale = 1.5;
+    bar.apply_look(&gfx, look.clone())?;
+    assert!(
+        bar.volume_drag.is_none() && bar.pending_volume.is_none() && bar.volume_target.is_none()
+    );
+    assert!(bar.release_volume(Some((0.0, span.start)))?); // Late up must not activate another button.
+    let span = bar
+        .island_hits
+        .iter()
+        .find_map(|hit| match hit.action {
+            IslandAction::Volume(span) => Some(span),
+            _ => None,
+        })
+        .context("new slider")?;
+    bar.volume_drag = Some(span);
+    bar.queue_volume(span, 0.0, span.start);
+    // Move the capsule by changing its anchor style, without changing the
+    // monitor/DPI. A provider count can now leave the capsule in place.
+    look.widgets.island_style = IslandStyle::Notch;
+    bar.apply_look(&gfx, look.clone())?;
+    assert!(bar.volume_drag.is_none() && bar.pending_volume.is_none());
+
+    // A trigger that cannot fit must not leave a latent open popup.
+    look.screen.right = look.screen.left + 160;
+    bar.apply_look(&gfx, look.clone())?;
+    assert!(bar.panel.is_none() && bar.look.as_ref().is_some_and(|look| look.panel.is_none()));
+    let mut wide = bar.look.clone().context("crowded look")?;
+    wide.screen.right = wide.screen.left + 1920;
+    bar.apply_look(&gfx, wide)?;
+    assert!(bar.panel_span.width() <= 0.0 && bar.usage_viewport.is_none());
+    Ok(())
+}
+
+#[test]
+fn vertical_volume_coordinates_increase_upwards_and_clamp_at_both_ends() {
+    let span = VolumeTrack {
+        start: 300.0,
+        end: 100.0,
+        across: 200.0,
+        horizontal: false,
+    };
+    for (y, expected) in [
+        (-100.0, 100),
+        (100.0, 100),
+        (200.0, 50),
+        (299.0, 1),
+        (300.0, 0),
+        (500.0, 0),
+        (f32::NAN, 0),
+        (f32::INFINITY, 0),
+    ] {
+        assert_eq!(volume_percent(span, 0.0, y), expected);
+    }
+    assert_eq!(volume_percent(VolumeTrack::default(), 1.0, 1.0), 0);
+}
+
+#[test]
+fn horizontal_volume_reads_x_left_to_right_and_ignores_y() {
+    let span = VolumeTrack {
+        start: 100.0,
+        end: 300.0,
+        across: 40.0,
+        horizontal: true,
+    };
+    for (x, expected) in [
+        (0.0, 0),
+        (100.0, 0),
+        (150.0, 25),
+        (300.0, 100),
+        (900.0, 100),
+        (f32::NAN, 0),
+    ] {
+        assert_eq!(volume_percent(span, x, -500.0), expected);
+    }
+}
+
+#[test]
+fn volume_capsule_stays_beside_the_player_and_inside_each_screen_edge() {
+    for scale in [1.0, 1.25, 1.5, 2.0] {
+        for (left, right, width) in [
+            (12.0, 372.0, 800.0),
+            (428.0, 788.0, 800.0),
+            (220.0, 580.0, 800.0),
+            (12.0, 380.0, 392.0),
+        ] {
+            let (music, capsule) = volume_popover_layout(
+                Span {
+                    left: left * scale,
+                    right: right * scale,
+                },
+                width * scale,
+                scale,
+            );
+            assert!(music.left >= 0.0 && capsule.left >= 0.0);
+            assert!(music.right <= width * scale && capsule.right <= width * scale);
+            assert!(
+                music.right < capsule.left || capsule.right < music.left,
+                "never cover playback controls"
+            );
+            assert!(music.width() > capsule.width());
+        }
+    }
+    let panel = Span {
+        left: 428.0,
+        right: 788.0,
+    };
+    let (music, capsule) = volume_popover_layout(panel, 800.0, 1.0);
+    assert!(music == panel && capsule.right < music.left);
+}
+
+#[test]
+fn playback_timestamps_include_hours_without_affecting_short_tracks() {
+    for (seconds, expected) in [
+        (0, "0:00"),
+        (65, "1:05"),
+        (3599, "59:59"),
+        (3600, "1:00:00"),
+        (3661, "1:01:01"),
+    ] {
+        assert_eq!(media_time(seconds), expected);
+    }
+}
+
+#[test]
+fn percentage_changes_keep_the_same_indicator_but_mute_and_device_changes_do_not() {
+    let volume = Volume {
+        level: 2,
+        muted: false,
+        percent: 40,
+    };
+    assert!(same_volume_indicator(
+        Some(volume),
+        Some(Volume {
+            percent: 60,
+            ..volume
+        })
+    ));
+    assert!(!same_volume_indicator(
+        Some(volume),
+        Some(Volume {
+            muted: true,
+            ..volume
+        })
+    ));
+    assert!(!same_volume_indicator(
+        Some(volume),
+        Some(Volume { level: 3, ..volume })
+    ));
+    assert!(!same_volume_indicator(Some(volume), None));
+    assert!(!same_volume_indicator(None, Some(volume)));
+}
+
+#[test]
+#[ignore = "Native compositor coverage; hidden test window, no audio writes"]
+fn native_music_artwork_and_volume_fit_both_styles_and_release_drag_state() -> Result<()> {
+    use anyhow::Context;
+    use windows::Win32::System::WinRT::{
+        CreateDispatcherQueueController, DQTAT_COM_STA, DQTYPE_THREAD_CURRENT,
+        DispatcherQueueOptions,
+    };
+    let _queue = unsafe {
+        CreateDispatcherQueueController(DispatcherQueueOptions {
+            dwSize: size_of::<DispatcherQueueOptions>() as u32,
+            threadType: DQTYPE_THREAD_CURRENT,
+            apartmentType: DQTAT_COM_STA,
+        })?
+    };
+    let gfx = Gfx::new()?;
+    let mut bar = MenuBar::create(&gfx, false, false, true, MenuBarWidgets::default())?;
+    bar.set_visible(false)?;
+    bar.audio = None; // This fixture can never change the user's audio.
+    bar.status.volume = Some(Volume {
+        level: 2,
+        muted: false,
+        percent: 42,
+    });
+    let mut look = bar.look.clone().context("initial look")?;
+    look.status = bar.status;
+    look.panel = Some(Island::Music);
+    look.track = Some(Track::test_fixture());
+    let track = look.track.as_mut().context("player selector fixture")?;
+    track.player = 1;
+    track.players = vec![
+        media::Player {
+            id: 1,
+            name: "A very long player name · مشغل الموسيقى".into(),
+            playing: true,
+        },
+        media::Player {
+            id: 2,
+            name: "Browser".into(),
+            playing: false,
+        },
+        media::Player {
+            id: 3,
+            name: "Video".into(),
+            playing: true,
+        },
+    ];
+    for style in [IslandStyle::Notch, IslandStyle::Bubble] {
+        look.widgets.island_style = style;
+        for scale in [1.0, 1.25, 1.5, 2.0] {
+            look.scale = scale;
+            for (material, light, glass) in Material::ALL.into_iter().flat_map(|material| {
+                [true, false].into_iter().flat_map(move |light| {
+                    Glass::ALL
+                        .into_iter()
+                        .map(move |glass| (material, light, glass))
+                })
+            }) {
+                look.material = material;
+                look.light = light;
+                look.glass = glass;
+                bar.build(&gfx, &look)?;
+                let selector: Vec<_> = bar
+                    .island_hits
+                    .iter()
+                    .filter_map(|hit| {
+                        if let IslandAction::Player(id) = hit.action {
+                            Some((id, hit.bounds))
+                        } else {
+                            None
+                        }
+                    })
+                    .collect();
+                assert_eq!(
+                    selector.iter().map(|(id, _)| *id).collect::<Vec<_>>(),
+                    [3, 2]
+                );
+                for (_, (left, top, right, bottom)) in selector {
+                    assert!(left >= bar.panel_span.left && right <= bar.panel_span.right);
+                    assert!(
+                        top >= (HEIGHT + PANEL_GAP) * scale
+                            && bottom < (HEIGHT + PANEL_GAP + 46.0) * scale
+                    );
+                    assert!(!bar.island_hits.iter().any(|hit| {
+                        matches!(hit.action, IslandAction::Media(_))
+                            && hit.at((left + right) / 2.0, (top + bottom) / 2.0)
+                    }));
+                }
+                assert!(bar.cover.is_some());
+                assert!(bar.progress_controls.is_some());
+                let transport: Vec<_> = bar
+                    .island_hits
+                    .iter()
+                    .filter_map(|hit| match hit.action {
+                        IslandAction::Media(control) => Some((control, hit.bounds)),
+                        _ => None,
+                    })
+                    .collect();
+                assert_eq!(
+                    transport
+                        .iter()
+                        .map(|(control, _)| *control)
+                        .collect::<Vec<_>>(),
+                    [
+                        MediaControl::Shuffle,
+                        MediaControl::Previous,
+                        MediaControl::PlayPause,
+                        MediaControl::Next,
+                        MediaControl::Repeat,
+                    ]
+                );
+                for pair in transport.windows(2) {
+                    assert!(pair[0].1.2 < pair[1].1.0);
+                }
+                let capsule = bar
+                    .volume_controls
+                    .as_ref()
+                    .context("volume capsule should be visible with the player")?
+                    .geometry;
+                let progress = bar.progress_controls.as_ref().context("progress")?;
+                assert_eq!(
+                    progress.width,
+                    progress.geometry.width - progress.geometry.px(52.0),
+                    "the progress track keeps only a balanced right inset"
+                );
+                assert!(
+                    progress.geometry.left + progress.geometry.width <= capsule.left
+                        || progress.geometry.left >= capsule.left + capsule.width,
+                    "the volume capsule stays beside the player"
+                );
+                let brush = bar.cover.as_ref().context("missing cover")?.1.clone();
+                bar.build(&gfx, &look)?;
+                assert_eq!(bar.cover.as_ref().context("cached cover")?.1, brush);
+                let volume = bar
+                    .island_hits
+                    .iter()
+                    .find(|hit| matches!(hit.action, IslandAction::Volume(_)))
+                    .context("missing volume hit")?;
+                let (left, top, right, bottom) = volume.bounds;
+                assert!(left >= bar.panel_span.left && right <= bar.panel_span.right);
+                assert!(
+                    top >= HEIGHT * scale
+                        && bottom <= (HEIGHT + PANEL_GAP + look.panel_height()) * scale + 1.0
+                );
+                let geometry = bar
+                    .volume_controls
+                    .as_ref()
+                    .context("volume controls")?
+                    .geometry;
+                // Click the visible speaker's centre, not merely somewhere
+                // inside an independently specified hit rectangle.
+                let speaker = bar
+                    .island_hits
+                    .iter()
+                    .find(|hit| {
+                        hit.at(
+                            geometry.left + geometry.width / 2.0,
+                            geometry.top + geometry.px(155.0),
+                        )
+                    })
+                    .context("speaker has no hit target")?;
+                assert!(matches!(speaker.action, IslandAction::Mute));
+                let slider = bar
+                    .island_hits
+                    .iter()
+                    .find(|hit| hit.at((left + right) / 2.0, geometry.top + geometry.px(82.0)))
+                    .context("slider has no hit target")?;
+                assert!(matches!(slider.action, IslandAction::Volume(_)));
+            }
+        }
+    }
+    // Commit the synthetic player to input/cache state after the layout
+    // matrix. build() alone does not update the open panel or cached Look.
+    bar.apply_look(&gfx, look.clone())?;
+    let image = Arc::new(timphop_shell::icons::IconImage {
+        width: 8,
+        height: 8,
+        bgra: [20, 40, 80, 255].repeat(64),
+    });
+    look.track.as_mut().context("track")?.artwork = Some(image.clone());
+    bar.build(&gfx, &look)?;
+    assert!(bar.cover.as_ref().is_some_and(|(source, _)| match source {
+        CoverKey::Artwork(source) => Arc::ptr_eq(source, &image),
+        CoverKey::Gradient { .. } => false,
+    }));
+    // Compare the old full redraw path with retained updates without ever
+    // writing the real audio endpoint. Tree identity is the regression
+    // assertion; timings are informational, not a flaky speed threshold.
+    let started = Instant::now();
+    for step in 0..64 {
+        bar.status.volume = Some(Volume {
+            level: 2,
+            muted: false,
+            percent: 40 + step % 20,
+        });
+        look.status = bar.status;
+        bar.build(&gfx, &look)?;
+    }
+    let full_redraw = started.elapsed();
+    bar.look = Some(look.clone());
+    let root = bar.surface.Children()?.First()?.Current()?;
+    let mut update = look.track.clone().context("track for progress update")?;
+    update.timeline = Track::test_fixture().timeline;
+    bar.media = Some(media::Watch::test_snapshot(update));
+    bar.media_changed(&gfx)?;
+    assert_eq!(
+        bar.surface.Children()?.First()?.Current()?,
+        root,
+        "position events retain the visual tree"
+    );
+    bar.visible = true; // The native window stays hidden throughout the fixture.
+    bar.revealed = true;
+    bar.sync_progress_watch();
+    assert!(bar.progress_timer);
+    bar.visible = false;
+    bar.sync_progress_watch();
+    assert!(
+        !bar.progress_timer,
+        "hidden popups must have no progress timer"
+    );
+    let started = Instant::now();
+    for step in 0..64 {
+        bar.apply_volume_reading(
+            &gfx,
+            Some(Volume {
+                level: 2,
+                muted: false,
+                percent: 40 + step % 20,
+            }),
+        )?;
+        assert_eq!(bar.surface.Children()?.First()?.Current()?, root);
+        assert_eq!(
+            bar.volume_controls
+                .as_ref()
+                .context("retained volume")?
+                .label_percent,
+            40 + step % 20
+        );
+    }
+    eprintln!(
+        "64 volume updates: full redraw {:?}, retained {:?} (no audio writes)",
+        full_redraw,
+        started.elapsed()
+    );
+    let span = VolumeTrack {
+        start: 300.0,
+        end: 100.0,
+        across: 200.0,
+        horizontal: false,
+    };
+    bar.volume_drag = Some(span); // No SetCapture in a test.
+    bar.queue_volume(span, 0.0, 260.0);
+    bar.pointer_moved(&gfx, 999.0, 140.0)?;
+    let player = bar.surface.Children()?.First()?.Current()?;
+    bar.refresh_backdrops(&gfx)?;
+    assert_eq!(bar.surface.Children()?.First()?.Current()?, player);
+    assert!(bar.volume_drag.is_some());
+    assert_eq!(bar.pending_volume, Some(80));
+    assert_eq!(
+        bar.volume_controls
+            .as_ref()
+            .context("immediate percentage")?
+            .label_percent,
+        80
+    );
+    assert_eq!(
+        bar.volume_controls
+            .as_ref()
+            .context("immediate fill")?
+            .position_percent,
+        Some(80)
+    );
+    let controls = bar.volume_controls.as_ref().context("vertical fill")?;
+    assert!((controls.fill.Size()?.Y - controls.length * 0.8).abs() < 0.01);
+    assert!(
+        (controls.fill.Offset()?.Y + controls.fill.Size()?.Y - controls.length).abs() < 0.01,
+        "fill stays attached to the bottom"
+    );
+    let value = controls.value.as_ref().context("capsule percentage")?;
+    let label = value.Size()?;
+    assert!((value.Offset()?.X + label.X / 2.0 - controls.geometry.width / 2.0).abs() < 0.01);
+    // An endpoint acknowledgement must not drag the fill backwards while
+    // a newer pointer target is still waiting for its coalesced write.
+    bar.apply_volume_reading(
+        &gfx,
+        Some(Volume {
+            level: 2,
+            muted: false,
+            percent: 50,
+        }),
+    )?;
+    assert_eq!(
+        bar.volume_controls
+            .as_ref()
+            .context("optimistic fill")?
+            .position_percent,
+        Some(80)
+    );
+    assert_eq!(bar.surface.Children()?.First()?.Current()?, root);
+    assert!(bar.release_volume(Some((0.0, 300.0)))?);
+    assert!(bar.pending_volume.is_none() && bar.volume_drag.is_none());
+    assert!(!bar.release_volume(None)?);
+    assert!(bar.release_volume(Some((0.0, 200.0)))?); // Late up after capture loss/timer.
+    assert!(!bar.release_volume(Some((0.0, 200.0)))?);
+    bar.status.volume = None;
+    look.status = bar.status;
+    // Wallpaper/DWM changes renew only the host sample. Cached content and
+    // the open music popup remain intact when the theme itself is unchanged.
+    bar.look = Some(look.clone());
+    let previous_material = bar.surface.Children()?.First()?.Current()?;
+    bar.refresh_backdrops(&gfx)?;
+    assert!(bar.look.as_ref() == Some(&look));
+    bar.apply_look(&gfx, look.clone())?;
+    assert_eq!(
+        bar.surface.Children()?.First()?.Current()?,
+        previous_material
+    );
+    bar.build(&gfx, &look)?;
+    assert!(
+        !bar.island_hits
+            .iter()
+            .any(|hit| matches!(hit.action, IslandAction::Volume(_) | IslandAction::Mute))
+    );
+    let track = look.track.as_mut().context("track")?;
+    track.timeline = None;
+    track.players.truncate(1);
+    bar.apply_look(&gfx, look)?;
+    assert!(bar.progress_controls.is_none() && !bar.progress_timer);
+    assert!(
+        !bar.island_hits
+            .iter()
+            .any(|hit| matches!(hit.action, IslandAction::Player(_)))
+    );
+    Ok(())
+}
+
+#[test]
+#[ignore = "Requires Windows composition; hidden window and no provider requests"]
+fn opencode_only_measured_go_appears_in_both_island_styles() -> Result<()> {
+    use anyhow::Context;
+    use windows::Win32::System::WinRT::{
+        CreateDispatcherQueueController, DQTAT_COM_STA, DQTYPE_THREAD_CURRENT,
+        DispatcherQueueOptions,
+    };
+    // SAFETY: The dispatcher and hidden composition objects belong to this thread.
+    let _queue = unsafe {
+        CreateDispatcherQueueController(DispatcherQueueOptions {
+            dwSize: size_of::<DispatcherQueueOptions>() as u32,
+            threadType: DQTYPE_THREAD_CURRENT,
+            apartmentType: DQTAT_COM_STA,
+        })?
+    };
+    let gfx = Gfx::new()?;
+    let mut bar = MenuBar::create(&gfx, false, false, true, MenuBarWidgets::default())?;
+    bar.set_visible(false)?;
+    let mut look = bar.look.clone().context("initial look")?;
+    look.track = None;
+    look.active_providers = ActiveProviders::default();
+    look.active_providers.0[Provider::OpenCode as usize] = true;
+    // Yesterday's saved quota is not evidence that Codex is running now.
+    look.usage.providers[Provider::Codex as usize] = ProviderUsage {
+        state: State::Ready,
+        windows: vec![usage::Window {
+            label: None,
+            minutes: 300,
+            used_percent: 42,
+            resets_at: None,
+        }],
+        fetched_at: Some(std::time::SystemTime::now() - Duration::from_secs(24 * 60 * 60)),    label: None,
+            minutes,
