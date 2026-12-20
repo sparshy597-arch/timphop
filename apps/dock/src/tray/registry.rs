@@ -202,4 +202,110 @@ pub(super) fn owners(records: &[Record]) -> HashMap<PathBuf, Vec<isize>> {
     unsafe extern "system" fn collect(window: HWND, data: LPARAM) -> BOOL {
         let list = unsafe { &mut *(data.0 as *mut Vec<isize>) };
         list.push(window.0 as isize);
-        (list.len() < 4096).
+        (list.len() < 4096).into()
+    }
+    let mut windows = Vec::new();
+    // SAFETY: The callback borrows our vector only for this synchronous call.
+    unsafe {
+        let _ = EnumWindows(Some(collect), LPARAM((&raw mut windows) as isize));
+        let mut previous = None;
+        while windows.len() < 4096 {
+            let Ok(window) = FindWindowExW(Some(HWND_MESSAGE), previous, None, None) else {
+                break;
+            };
+            windows.push(window.0 as isize);
+            previous = Some(window);
+        }
+    }
+    let mut paths = HashMap::<u32, Option<PathBuf>>::new();
+    let mut found = HashMap::<PathBuf, Vec<isize>>::new();
+    for handle in windows {
+        let mut pid = 0;
+        // SAFETY: Query-only process handle; no activation, messages or memory reads.
+        unsafe {
+            GetWindowThreadProcessId(HWND(handle as _), Some(&mut pid));
+        }
+        let path = paths.entry(pid).or_insert_with(|| unsafe {
+            let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+            let mut buffer = [0u16; 32768];
+            let mut len = buffer.len() as u32;
+            let result = QueryFullProcessImageNameW(
+                process,
+                PROCESS_NAME_WIN32,
+                PWSTR(buffer.as_mut_ptr()),
+                &mut len,
+            );
+            let _ = CloseHandle(process);
+            result.ok()?;
+            Some(path_key(Path::new(&String::from_utf16_lossy(
+                &buffer[..len as usize],
+            ))))
+        });
+        let Some(path) = path else {
+            continue;
+        };
+        if records.iter().any(|r| {
+            r.guid.is_none()
+                && r.executable
+                    .as_ref()
+                    .is_some_and(|p| same_executable(p, path))
+        }) {
+            let handles = found.entry(path.clone()).or_default();
+            if handles.len() < 128 {
+                handles.push(handle);
+            }
+        }
+    }
+    found
+}
+
+pub(super) fn location(
+    record: &Record,
+    owners: &HashMap<PathBuf, Vec<isize>>,
+) -> Option<windows::Win32::Foundation::RECT> {
+    let mut identifier = NOTIFYICONIDENTIFIER {
+        cbSize: size_of::<NOTIFYICONIDENTIFIER>() as u32,
+        ..Default::default()
+    };
+    if let Some(guid) = record.guid {
+        identifier.guidItem = guid;
+        // SAFETY: Shell validates a documented GUID identity without invoking the app.
+        return unsafe { Shell_NotifyIconGetRect(&identifier).ok() };
+    }
+    identifier.uID = record.uid?;
+    let path = path_key(record.executable.as_ref()?);
+    for window in owners.get(&path)? {
+        identifier.hWnd = HWND(*window as _);
+        // SAFETY: Exact executable + HWND + UID, not tooltip or basename guessing.
+        if let Ok(rect) = unsafe { Shell_NotifyIconGetRect(&identifier) } {
+            return Some(rect);
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn matches_extended_windows_paths_without_filesystem_queries() {
+        assert!(same_executable(
+            Path::new(r"\\?\C:\Apps\Client.exe"),
+            Path::new("c:/apps/client.EXE")
+        ));
+    }
+    #[test]
+    fn matches_extended_unc_paths() {
+        assert!(same_executable(
+            Path::new(r"\\?\UNC\server\apps\client.exe"),
+            Path::new(r"\\SERVER\Apps\Client.exe")
+        ));
+    }
+    #[test]
+    fn does_not_identify_apps_by_basename() {
+        assert!(!same_executable(
+            Path::new(r"C:\First\client.exe"),
+            Path::new(r"C:\Second\client.exe")
+        ));
+    }
+}
