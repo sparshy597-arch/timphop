@@ -406,3 +406,21 @@ pub(super) fn draw_usage_row(
         for (index, line) in message.lines().take(2).enumerate() {
             let label =
                 gfx.text_brush_fitted(line, scale, 12.0, false, ink, (width - px(67.0)).max(1.0))?;
+            add_visual(
+                c,
+                layers,
+                &label.brush.cast()?,
+                left + px(53.0),
+                y + px(43.0 + index as f32 * 18.0),
+                label.width,
+                label.height,
+            )?
+            .SetOpacity(0.72)?;
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn usage_row_height(usage: &ProviderUsage) -> f32 {
+    ISLAND_ROW_HEIGHT + usage.windows.len().saturating_sub(2) as f32 * 26.0
+}
