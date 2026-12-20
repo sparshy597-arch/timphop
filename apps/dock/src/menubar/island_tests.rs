@@ -1432,3 +1432,147 @@ fn opencode_only_measured_go_appears_in_both_island_styles() -> Result<()> {
         }],
         fetched_at: Some(std::time::SystemTime::now() - Duration::from_secs(24 * 60 * 60)),    label: None,
             minutes,
+            used_percent: 15,
+            resets_at: Some(chrono::Utc::now() + chrono::Duration::hours(2)),
+        })
+        .collect();
+    for style in [IslandStyle::Notch, IslandStyle::Bubble] {
+        look.widgets.island_style = style;
+        for scale in [1.0, 1.25, 1.5, 2.0] {
+            look.scale = scale;
+            for (light, glass) in [true, false]
+                .into_iter()
+                .flat_map(|light| Glass::ALL.into_iter().map(move |glass| (light, glass)))
+            {
+                look.light = light;
+                look.glass = glass;
+                look.panel = Some(Island::Usage);
+                look.usage_enabled = true;
+                look.usage.providers[Provider::OpenCode as usize] = ProviderUsage::default();
+                bar.apply_look(&gfx, look.clone())?;
+                assert!(bar.island_hits.is_empty() && bar.panel.is_none());
+                assert_eq!(bar.triggers_span.width(), 0.0);
+                look.usage.providers[Provider::OpenCode as usize] = ProviderUsage {
+                    state: State::Ready,
+                    windows: quota.clone(),
+                    fetched_at: Some(std::time::SystemTime::now()),
+                    local_account: None,
+                };
+                bar.apply_look(&gfx, look.clone())?;
+                let current = bar.look.as_ref().context("rendered Go")?;
+                let providers = island_providers(current);
+                assert_eq!(providers.len(), 1);
+                assert!(providers.iter().all(|entry| entry.0 == Provider::OpenCode));
+                assert_eq!(
+                    current.panel_content_height(),
+                    74.0 + ISLAND_ROW_HEIGHT + 26.0
+                );
+                assert!(bar.panel_span.width() > 0.0);
+                assert!(
+                    bar.island_hits
+                        .iter()
+                        .any(|hit| matches!(hit.action, IslandAction::Toggle(Island::Usage)))
+                );
+                assert!(
+                    bar.island_hits
+                        .iter()
+                        .any(|hit| matches!(hit.action, IslandAction::Refresh))
+                );
+            }
+        }
+    }
+    // Removing Go credentials/quota closes its open popup and removes the trigger.
+    look.usage.providers[Provider::OpenCode as usize] = ProviderUsage {
+        state: State::SignIn,
+        ..ProviderUsage::default()
+    };
+    bar.apply_look(&gfx, look)?;
+    assert!(bar.panel.is_none() && bar.panel_span.width() == 0.0);
+    assert!(bar.island_hits.is_empty() && bar.usage_viewport.is_none());
+    Ok(())
+}
+
+#[test]
+#[ignore = "Requires Windows desktop composition; keeps the bar hidden"]
+fn accessory_opt_out_blocks_startup_resume_and_retry() -> Result<()> {
+    use windows::Win32::System::WinRT::{
+        CreateDispatcherQueueController, DQTAT_COM_STA, DQTYPE_THREAD_CURRENT,
+        DispatcherQueueOptions,
+    };
+    let _queue = unsafe {
+        CreateDispatcherQueueController(DispatcherQueueOptions {
+            dwSize: size_of::<DispatcherQueueOptions>() as u32,
+            threadType: DQTYPE_THREAD_CURRENT,
+            apartmentType: DQTAT_COM_STA,
+        })?
+    };
+    let gfx = Gfx::new()?;
+    let mut bar = MenuBar::create(&gfx, false, true, true, MenuBarWidgets::default())?;
+    bar.set_visible(false)?;
+    assert!(!bar.accessories_enabled && bar.accessories.is_none());
+    bar.restart_accessories(&gfx)?;
+    bar.tick(&gfx)?;
+    assert!(bar.accessories.is_none());
+    bar.set_accessories_enabled(&gfx, true)?;
+    assert!(bar.accessories.is_some());
+    bar.set_accessories_enabled(&gfx, false)?;
+    bar.accessory_retry_at = Instant::now() - Duration::from_secs(1);
+    bar.restart_accessories(&gfx)?;
+    bar.tick(&gfx)?;
+    assert!(!bar.accessories_enabled && bar.accessories.is_none());
+    assert!(
+        bar.look
+            .as_ref()
+            .is_some_and(|look| look.accessories == [None, None])
+    );
+    Ok(())
+}
+
+#[test]
+fn accessory_status_ignores_hidden_metadata_and_hides_incomplete_readings() {
+    use timphop_shell::accessories::{Device, State};
+    let mut snapshot = AccessorySnapshot {
+        state: State::Ready,
+        ..Default::default()
+    };
+    assert_eq!(accessory_readings(&snapshot), [None, None]);
+    snapshot.devices = vec![
+        Device {
+            id: "mouse".into(),
+            name: "Mouse".into(),
+            kind: AccessoryKind::Mouse,
+            percent: Some(0),
+            conflicting: false,
+            active_audio: false,
+        },
+        Device {
+            id: "headset".into(),
+            name: "Headset".into(),
+            kind: AccessoryKind::Headset,
+            percent: None,
+            conflicting: false,
+            active_audio: true,
+        },
+    ];
+    let before = accessory_readings(&snapshot);
+    assert!(before[0].is_some_and(|reading| reading.percent == Some(0)));
+    assert!(before[1].is_some_and(|reading| reading.percent.is_none()));
+    snapshot.devices[0].name = "New name".into();
+    assert!(accessory_readings(&snapshot) == before);
+    for state in [State::Loading, State::Unavailable] {
+        snapshot.state = state;
+        assert_eq!(accessory_readings(&snapshot), [None, None]);
+    }
+}
+
+#[test]
+#[ignore = "Requires Windows desktop composition; keeps the test bar hidden"]
+fn accessory_indicators_render_without_controls_or_popups() -> Result<()> {
+    use anyhow::Context;
+    use windows::Win32::System::WinRT::{
+        CreateDispatcherQueueController, DQTAT_COM_STA, DQTYPE_THREAD_CURRENT,
+        DispatcherQueueOptions,
+    };
+    let _queue = unsafe {
+        CreateDispatcherQueueController(DispatcherQueueOptions {
+            dwSize: size_of::<DispatcherQueueOptions>() as u32,
