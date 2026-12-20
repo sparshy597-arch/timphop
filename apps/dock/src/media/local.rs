@@ -838,3 +838,190 @@ impl LocalPlayer {
         self.save_state();
         true
     }
+
+    pub fn play_song_by_id(
+        &mut self,
+        id: u64,
+        on_event: impl Fn() + Send + Sync + 'static,
+    ) -> bool {
+        let Some(index) = self.songs.iter().position(|song| song.id == id) else {
+            return false;
+        };
+        if let Some(prev) = self.current_song().map(|song| song.id)
+            && prev != id
+        {
+            self.push_history(prev);
+        }
+        self.load_and_play(index, None, on_event)
+    }
+
+    pub fn command(&mut self, control: Control, on_event: impl Fn() + Send + Sync + 'static) {
+        match control {
+            Control::Shuffle => {
+                self.shuffle = !self.shuffle;
+                self.save_state();
+            }
+            Control::Repeat => {
+                self.repeat = self.repeat.next();
+                self.save_state();
+            }
+            Control::PlayPause => {
+                if self.playing {
+                    self.pause();
+                } else if self.loaded_id.is_some()
+                    && self.loaded_id == self.current_song().map(|song| song.id)
+                    && let Some(player) = &self.player
+                {
+                    let _ = player.SetAutoPlay(true);
+                    if player.Play().is_ok() {
+                        self.playing = true;
+                    }
+                } else if let Some(index) = self
+                    .current_index
+                    .or_else(|| (!self.songs.is_empty()).then_some(0))
+                {
+                    let resume = (self.current_index == Some(index)
+                        && self.saved_position_ticks > 0)
+                        .then_some(self.saved_position_ticks);
+                    let _ = self.load_and_play(index, resume, on_event);
+                }
+            }
+            Control::Next => {
+                if let Some(next_index) = self.pick_next_index(true) {
+                    if let Some(prev) = self.current_song().map(|song| song.id) {
+                        self.push_history(prev);
+                    }
+                    let _ = self.load_and_play(next_index, None, on_event);
+                }
+            }
+            Control::Previous => {
+                if self.current_position_secs() > RESTART_THRESHOLD_SECS {
+                    if self.player.is_some() {
+                        if self.set_position_ticks(0) {
+                            self.saved_position_ticks = 0;
+                            self.save_state();
+                            return;
+                        }
+                    } else {
+                        self.saved_position_ticks = 0;
+                        self.save_state();
+                        return;
+                    }
+                }
+                if let Some(prev_index) = self.pick_previous_index() {
+                    let _ = self.load_and_play(prev_index, None, on_event);
+                }
+            }
+        }
+    }
+
+    /// Handles asynchronous `MediaOpened` / `MediaEnded` / `MediaFailed` signals from `MediaPlayer`.
+    pub fn poll_events(&mut self, on_event: impl Fn() + Send + Sync + 'static) -> bool {
+        let mut changed = false;
+        if self.opened.swap(false, Ordering::AcqRel) {
+            self.opening = false;
+            changed = true;
+            if let Some(target_ticks) = self.pending_seek_ticks.take() {
+                let clamped = self
+                    .player
+                    .as_ref()
+                    .and_then(|p| p.PlaybackSession().ok())
+                    .and_then(|s| s.NaturalDuration().ok())
+                    .map(|d| d.Duration)
+                    .filter(|&dur| dur > 0)
+                    .map_or(target_ticks, |dur| {
+                        target_ticks.clamp(0, dur.saturating_sub(10_000_000).max(0))
+                    });
+                if clamped > 0 {
+                    let _ = self.set_position_ticks(clamped);
+                }
+            }
+            self.save_state();
+            if self.playing
+                && let Some(player) = &self.player
+            {
+                let _ = player.Play();
+            }
+        }
+        if self.ended.swap(false, Ordering::AcqRel) {
+            self.opening = false;
+            self.pending_seek_ticks = None;
+            changed = true;
+            match self.repeat {
+                RepeatMode::One => {
+                    if self.set_position_ticks(0)
+                        && let Some(player) = &self.player
+                    {
+                        self.saved_position_ticks = 0;
+                        self.playing = player.Play().is_ok();
+                        self.save_state();
+                    }
+                }
+                RepeatMode::All | RepeatMode::Off => {
+                    let wrap = self.repeat == RepeatMode::All;
+                    if let Some(next_index) = self.pick_next_index(wrap) {
+                        if let Some(prev) = self.current_song().map(|song| song.id) {
+                            self.push_history(prev);
+                        }
+                        let _ = self.load_and_play(next_index, None, on_event);
+                    } else {
+                        self.playing = false;
+                        self.saved_position_ticks = 0;
+                        self.save_state();
+                    }
+                }
+            }
+        } else if self.failed.swap(false, Ordering::AcqRel) {
+            self.opening = false;
+            self.pending_seek_ticks = None;
+            changed = true;
+            self.playing = false;
+        } else if let Some(player) = &self.player
+            && let Ok(session) = player.PlaybackSession()
+            && let Ok(state) = session.PlaybackState()
+        {
+            let (now_playing, now_opening) =
+                reconcile_playback_state(state, self.playing, self.opening);
+            self.opening = now_opening;
+            if now_playing != self.playing {
+                self.playing = now_playing;
+                changed = true;
+                if !now_playing {
+                    self.save_state();
+                }
+            }
+        }
+        changed
+    }
+
+    pub fn seek(&mut self, fraction: f64) -> bool {
+        if !fraction.is_finite() {
+            return false;
+        }
+        let fraction = fraction.clamp(0.0, 1.0);
+        if let Some(player) = &self.player
+            && let Ok(session) = player.PlaybackSession()
+            && session.CanSeek().unwrap_or(false)
+            && let Ok(duration) = session.NaturalDuration()
+            && duration.Duration > 0
+        {
+            let target = ((duration.Duration as f64) * fraction)
+                .round()
+                .clamp(0.0, duration.Duration as f64) as i64;
+            if self.set_position_ticks(target) {
+                self.pending_seek_ticks = None;
+                self.saved_duration_ticks = duration.Duration;
+                self.saved_position_ticks = target;
+                self.save_state();
+                return true;
+            }
+            return false;
+        }
+        // Allow seeking on a restored track even before MediaPlayer is lazily opened.
+        if self.loaded_id.is_none() && self.saved_duration_ticks > 0 {
+            let target = ((self.saved_duration_ticks as f64) * fraction)
+                .round()
+                .clamp(0.0, self.saved_duration_ticks as f64) as i64;
+            self.saved_position_ticks = target;
+            self.save_state();
+
