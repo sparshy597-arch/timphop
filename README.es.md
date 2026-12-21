@@ -1,6 +1,6 @@
 <div align="center">
 
-<img width="50%" alt="timphop" src="https://github.com/user-attachments/assets/8c715a53-a0df-4780-9dd4-09ce3ccd9043" />
+# timphop
 
   **Un dock ligero, inspirado en macOS, para Windows 10 y 11.**
 
@@ -12,8 +12,6 @@
 timphop sustituye la barra de tareas de Windows por un dock personalizable y una
 barra superior opcional al estilo de macOS. Está hecho para Windows 10 y 11 y sigue
 en desarrollo activo.
-
-<img width="1919" height="1008" alt="timphop en Windows 11" src="https://github.com/user-attachments/assets/b6c44203-c425-43fb-adf5-e2edd2f02257" />
 
 ## Funciones
 

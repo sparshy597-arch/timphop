@@ -1,6 +1,6 @@
 <div align="center">
 
-<img width="50%" alt="timphop" src="https://github.com/user-attachments/assets/8c715a53-a0df-4780-9dd4-09ce3ccd9043" />
+# timphop
 
   **Un dock léger, inspiré de macOS, pour Windows 10 et 11.**
 
@@ -10,18 +10,7 @@
   [English](README.md) · [Español](README.es.md) · **Français**
 </div>
 
-<img width="1500" height="436" alt="Le dock et la barre de menus de timphop" src="https://github.com/user-attachments/assets/3c91b488-214d-453d-a8c2-a9e0dc7f245e" />
-
-<img width="1000" height="259" alt="Agrandissement des icônes du dock" src="https://github.com/user-attachments/assets/e5b2ce63-cec1-4d1d-8ef1-a4fa1c668c40" />
-
-
 Agrandissement fluide, aperçus des fenêtres en direct et effet génie facultatif à la réduction.
-
-| Mascotte Clawd | Effet génie à la réduction |
-| :---: | :---: |
-| ![GIF montrant la mascotte au-dessus du dock et de la barre de menus](https://github.com/user-attachments/assets/580b235e-6141-493a-a333-8f2b96f3acca) | ![GIF montrant une fenêtre réduite dans le dock avec l'effet génie](https://github.com/user-attachments/assets/878503a8-7286-445d-826b-41c18da013bc) |
-| **Aperçu de l'utilisation** | **Détail de l'utilisation** |
-| ![GIF montrant le dock et la barre de menus qui se masquent et réapparaissent automatiquement](https://github.com/user-attachments/assets/60a8f7c0-20fc-429b-977f-d5b4b7d97d88) | ![GIF montrant une fenêtre réduite dans le dock avec l'effet génie](https://github.com/user-attachments/assets/fbf21cf6-c1c0-4173-9d68-ae883f0d2a45) |
 
 ## Fonctionnalités
 
