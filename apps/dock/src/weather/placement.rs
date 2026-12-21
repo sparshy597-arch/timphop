@@ -226,3 +226,123 @@ mod tests {
                     assert_eq!(
                         card.bounds.bottom - card.bounds.top,
                         resting.bounds.bottom - resting.bounds.top
+                    );
+                    let glass = frame.rect(Rect {
+                        x: state.left,
+                        y: 0.0,
+                        width: state.right - state.left,
+                        height: dock.height,
+                    });
+                    assert!(card.bounds.left as f32 >= glass.x - 0.5);
+                    assert!(card.bounds.top as f32 >= glass.y - 0.5);
+                    assert!(card.bounds.right as f32 <= glass.x + glass.width + 1.0);
+                    assert!(card.bounds.bottom as f32 <= glass.y + glass.height + 1.0);
+                    let moved = place(frame, &dock, metrics.icon, state.right, 40.0 * scale)
+                        .ok_or("sliding weather placement missing")?;
+                    let (dx, dy) = frame.outward(40.0 * scale);
+                    assert!(((moved.bounds.left - card.bounds.left) as f32 - dx).abs() <= 1.0);
+                    assert!(((moved.bounds.top - card.bounds.top) as f32 - dy).abs() <= 1.0);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn cards_share_the_reserved_run_in_their_order_without_overlapping() -> Result<(), &'static str>
+    {
+        for edge in [DockEdge::Bottom, DockEdge::Left, DockEdge::Right] {
+            for cards in [
+                [DockWidget::Weather, DockWidget::Clock],
+                [DockWidget::Clock, DockWidget::Weather],
+            ] {
+                let metrics = Metrics::DEFAULT;
+                let mut dock = layout(&[ItemKind::Icon; 5], &metrics);
+                let apps = dock.clone();
+                reserve_cards(&mut dock, &metrics, edge, &cards, false);
+                let run = cards_length(&cards, metrics.icon, edge, false);
+                assert!((dock.width - apps.width - run - metrics.gap).abs() < 0.01);
+                let frame = Frame::new(edge, (0.0, 0.0), dock.height);
+                let mut ends = Vec::new();
+                for (_, start, length) in card_spans(&cards, metrics.icon, edge, false) {
+                    let card = place_card(
+                        frame,
+                        &dock,
+                        metrics.icon,
+                        dock.width,
+                        0.0,
+                        (run, start, length),
+                    )
+                    .ok_or("card placement missing")?;
+                    let b = card.bounds;
+                    ends.push(if edge.is_vertical() {
+                        (b.top, b.bottom)
+                    } else {
+                        (b.left, b.right)
+                    });
+                }
+                // In order, apart, and the last one where the weather alone sits.
+                assert!(ends[0].1 < ends[1].0);
+                let alone = place(frame, &dock, metrics.icon, dock.width, 0.0)
+                    .ok_or("weather placement missing")?;
+                let end = if edge.is_vertical() {
+                    alone.bounds.bottom
+                } else {
+                    alone.bounds.right
+                };
+                assert!((ends[1].1 - end).abs() <= 1);
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn weather_aligns_with_icons_when_edge_padding_is_deeper_for_indicators()
+    -> Result<(), &'static str> {
+        for scale in [1.0, 1.25, 1.5, 2.0] {
+            for edge in [DockEdge::Bottom, DockEdge::Left, DockEdge::Right] {
+                let mut metrics = Metrics {
+                    gap: 8.0,
+                    padding: 6.0,
+                    ..Metrics::DEFAULT
+                }
+                .scaled(scale);
+                metrics.edge_padding = crate::scene::indicator_gutter(scale);
+                let mut dock = layout(&[ItemKind::Icon; 6], &metrics);
+                reserve(&mut dock, &metrics, edge);
+                dock.height = dock.height.round();
+                let frame = Frame::new(edge, (120.0, 240.0), dock.height);
+                let card = place(frame, &dock, metrics.icon, dock.width, 0.0)
+                    .ok_or("compact weather placement missing")?;
+                let first_icon = frame.rect(dock.slots[0].rect);
+                let glass = frame.rect(Rect {
+                    x: 0.0,
+                    y: 0.0,
+                    width: dock.width,
+                    height: dock.height,
+                });
+                match edge {
+                    DockEdge::Bottom => {
+                        assert!((card.bounds.top as f32 - first_icon.y).abs() <= 1.0);
+                        assert!(
+                            (card.bounds.bottom as f32 - (first_icon.y + first_icon.height)).abs()
+                                <= 1.0
+                        );
+                    }
+                    DockEdge::Left | DockEdge::Right => {
+                        assert!((card.bounds.left as f32 - first_icon.x).abs() <= 1.0);
+                        assert!(
+                            (card.bounds.right as f32 - (first_icon.x + first_icon.width)).abs()
+                                <= 1.0
+                        );
+                    }
+                }
+                assert!(card.bounds.left as f32 >= glass.x - 0.5);
+                assert!(card.bounds.top as f32 >= glass.y - 0.5);
+                assert!(card.bounds.right as f32 <= glass.x + glass.width + 1.0);
+                assert!(card.bounds.bottom as f32 <= glass.y + glass.height + 1.0);
+            }
+        }
+        Ok(())
+    }
+}
