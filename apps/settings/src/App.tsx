@@ -574,3 +574,340 @@ export function App() {
                 </Row>
                 <SubRow label={t.menuBarTheme} stacked open={ownMenuBarTheme}>
                   <VisualChoices<Appearance>
+                    label={t.menuBarTheme}
+                    hideLabel
+                    columns={3}
+                    value={config.menuBarAppearance ?? config.appearance ?? "auto"}
+                    options={themeChoices}
+                    onChange={(menuBarAppearance) => update({ menuBarAppearance })}
+                  />
+                </SubRow>
+                {config.menuBar ? (
+                  <Row icon={<SettingIcon name="menu" />} label={t.menuBarWindowTint} hint={t.menuBarWindowTintHint}>
+                    <Toggle
+                      label={t.menuBarWindowTint}
+                      checked={config.menuBarWindowTint ?? false}
+                      onChange={(menuBarWindowTint) => update({ menuBarWindowTint })}
+                    />
+                  </Row>
+                ) : null}
+              </Card>
+              <WallpaperGallery texts={t} onApplied={(image) => {
+                wallpaperRevision.current += 1;
+                setWallpaper(image);
+              }} />
+            </>
+          ) : section === "dock" ? (
+            <>
+              <Card title={t.groupAppearance}>
+                <VisualChoices<DockPosition>
+                  label={t.dockPosition}
+                  value={config.dockPosition}
+                  options={[
+                    { value: "left", label: t.dockPositionLeft, preview: <DockPreview position="left" iconSize={config.iconSize} wallpaper={wallpaper} /> },
+                    { value: "bottom", label: t.dockPositionBottom, preview: <DockPreview position="bottom" iconSize={config.iconSize} wallpaper={wallpaper} /> },
+                    { value: "right", label: t.dockPositionRight, preview: <DockPreview position="right" iconSize={config.iconSize} wallpaper={wallpaper} /> },
+                  ]}
+                  onChange={(dockPosition) => update({ dockPosition })}
+                />
+                <SubRow
+                  label={t.dockPositionByDisplay}
+                  hint={t.dockPositionByDisplayHint}
+                  stacked
+                  open={Boolean(config.dockAllDisplays && displays.length > 1)}
+                >
+                  <div className="display-positions">
+                    {displays.map((display, index) => {
+                      const title = `${index + 1} · ${display.name}`;
+                      const meta = `${display.width} × ${display.height}${display.primary ? ` · ${t.dockMonitorPrimary}` : ""}`;
+                      return (
+                        <div className="display-position-row" key={display.id}>
+                          <div className="display-position-info">
+                            <span className="display-position-name">{title}</span>
+                            <span className="display-position-meta">{meta}</span>
+                          </div>
+                          <Segmented<DisplayPositionChoice>
+                            label={`${t.dockPositionByDisplay}: ${title}`}
+                            value={displayPositionOf(config.dockPositionByDisplay, display.id)}
+                            options={[
+                              { value: "default", label: t.dockPositionDefault },
+                              { value: "left", label: t.dockPositionLeft },
+                              { value: "bottom", label: t.dockPositionBottom },
+                              { value: "right", label: t.dockPositionRight },
+                            ]}
+                            onChange={(choice) => update({
+                              dockPositionByDisplay: withDisplayPosition(
+                                config.dockPositionByDisplay,
+                                display.id,
+                                choice,
+                              ),
+                            })}
+                          />
+                        </div>
+                      );
+                    })}
+                  </div>
+                </SubRow>
+                <Row label={t.dockMonitor}>
+                  <Select label={t.dockMonitor} value={config.dockAllDisplays ? allDisplaysValue : selectedDisplay?.id ?? config.dockMonitor ?? ""}
+                    options={monitorChoices} onChange={(dockMonitor) => update(dockMonitor === allDisplaysValue
+                      ? { dockAllDisplays: true }
+                      : { dockAllDisplays: false, dockMonitor: dockMonitor || null })} />
+                </Row>
+                {(displays.length !== 1 || config.dockApps === "display") && (
+                  <Row label={t.dockApps} hint={t.dockAppsHint}>
+                    <Select<DockApps> label={t.dockApps} value={config.dockApps ?? "all"}
+                      options={[{ value: "all", label: t.dockAppsAll }, { value: "display", label: t.dockAppsDisplay }]}
+                      onChange={(dockApps) => update({ dockApps })} />
+                  </Row>
+                )}
+                <Row label={t.dockEdgeGap}>
+                  <Slider label={t.dockEdgeGap} value={config.dockEdgeGap ?? 8}
+                    min={DOCK_EDGE_GAP.min} max={DOCK_EDGE_GAP.max}
+                    onChange={(dockEdgeGap) => update({ dockEdgeGap })} />
+                </Row>
+                <Row label={t.size}>
+                  <Slider
+                    label={t.size}
+                    value={config.iconSize}
+                    min={ICON_SIZE.min}
+                    max={ICON_SIZE.max}
+                    onChange={(iconSize) => update({ iconSize })}
+                  />
+                </Row>
+                <VisualChoices<DockDensity>
+                  label={t.dockDensity}
+                  value={config.dockDensity ?? "normal"}
+                  options={[
+                    { value: "compact", label: t.dockDensityCompact, preview: <DockDensityPreview density="compact" /> },
+                    { value: "normal", label: t.dockDensityNormal, preview: <DockDensityPreview density="normal" /> },
+                    { value: "spacious", label: t.dockDensitySpacious, preview: <DockDensityPreview density="spacious" /> },
+                  ]}
+                  onChange={(dockDensity) => update({ dockDensity })}
+                />
+                <VisualChoices<IconStyle>
+                  label={t.iconStyle}
+                  columns={2}
+                  value={config.iconTiles ? config.iconTileStyle ?? "light" : "original"}
+                  options={(
+                    [
+                      ["original", t.iconStyleOriginal, undefined],
+                      ["light", t.iconStyleLight, t.iconStyleLightHint],
+                      ["dark", t.iconStyleDark, undefined],
+                      ["tinted", t.iconStyleTinted, undefined],
+                    ] as const
+                  ).map(([value, label, hint]) => ({ value, label, hint, preview: <IconStylePreview style={value} tint={config.iconTint ?? ""} /> }))}
+                  onChange={(style) => update(style === "original" ? { iconTiles: false } : { iconTiles: true, iconTileStyle: style })}
+                />
+                <SubRow label={t.iconTint} open={Boolean(config.iconTiles) && config.iconTileStyle === "tinted"}>
+                  <TintSwatches
+                    value={config.iconTint ?? ""}
+                    auto={t.iconTintAuto}
+                    custom={t.iconTintCustom}
+                    onChange={(iconTint) => update({ iconTint })}
+                  />
+                </SubRow>
+                <SubRow label={t.iconTileColors} hint={t.iconTileColorsHint} open={Boolean(config.iconTiles)}>
+                  {tileColorCount > 0 ? (
+                    <button type="button" className="push" onClick={() => update({ iconTileColors: {} })}>
+                      {t.iconTileColorsReset.replace("{count}", String(tileColorCount))}
+                    </button>
+                  ) : null}
+                </SubRow>
+                <Row icon={<SettingIcon name="magnification" />} label={t.magnification} hint={t.magnificationHint}>
+                  <Toggle
+                    label={t.magnification}
+                    checked={config.magnification}
+                    onChange={(magnification) => update({ magnification })}
+                  />
+                </Row>
+                <SubRow label={t.magnifiedSize} open={config.magnification}>
+                  <Slider
+                    label={t.magnifiedSize}
+                    value={config.magnifiedSize}
+                    min={config.iconSize}
+                    max={MAX_MAGNIFIED_SIZE}
+                    onChange={(magnifiedSize) => update({ magnifiedSize })}
+                  />
+                </SubRow>
+              </Card>
+              <Card title={t.groupBehavior}>
+                <VisualChoices<DockHidingMode>
+                  label={t.dockHidingMode}
+                  value={config.autoHide ? "automatic" : config.smartHide ? "intelligent" : "visible"}
+                  options={[
+                    { value: "visible", label: t.dockHidingVisible, hint: t.dockHidingVisibleHint, preview: <HidingPreview mode="visible" target="dock" wallpaper={wallpaper} /> },
+                    { value: "automatic", label: t.dockHidingAutomatic, hint: t.dockHidingAutomaticHint, preview: <HidingPreview mode="automatic" target="dock" wallpaper={wallpaper} /> },
+                    { value: "intelligent", label: t.dockHidingIntelligent, hint: t.dockHidingIntelligentHint, preview: <HidingPreview mode="intelligent" target="dock" wallpaper={wallpaper} /> },
+                  ]}
+                  onChange={(mode) => update({ autoHide: mode === "automatic", smartHide: mode === "intelligent" })}
+                />
+                <SubRow label={t.dockWindowGap} open={!config.autoHide && !(config.smartHide ?? false)}>
+                  <Slider
+                    label={t.dockWindowGap}
+                    value={config.dockWindowGap ?? 8}
+                    min={DOCK_WINDOW_GAP.min}
+                    max={DOCK_WINDOW_GAP.max}
+                    onChange={(dockWindowGap) => update({ dockWindowGap })}
+                  />
+                </SubRow>
+                <SubRow label={t.dockAutoHideSpeed} open={config.autoHide || (config.smartHide ?? false)}>
+                  <Segmented<DockAutoHideSpeed>
+                    label={t.dockAutoHideSpeed}
+                    value={config.dockAutoHideSpeed ?? "fast"}
+                    options={[
+                      { value: "smooth", label: t.dockAutoHideSmooth },
+                      { value: "normal", label: t.dockDensityNormal },
+                      { value: "fast", label: t.genieSpeedFast },
+                    ]}
+                    onChange={(dockAutoHideSpeed) => update({ dockAutoHideSpeed })}
+                  />
+                </SubRow>
+                <Row icon={<SettingIcon name="bounce" />} label={t.bounceOnOpen}>
+                  <Toggle
+                    label={t.bounceOnOpen}
+                    checked={config.bounceOnOpen}
+                    onChange={(bounceOnOpen) => update({ bounceOnOpen })}
+                  />
+                </Row>
+                <Row icon={<SettingIcon name="mascot" />} label={t.mascot} hint={t.mascotHint}>
+                  <Toggle
+                    label={t.mascot}
+                    checked={config.mascot}
+                    onChange={(mascot) => update({ mascot })}
+                  />
+                </Row>
+                <SubRow label={t.mascotCharacter} stacked open={config.mascot}>
+                  <VisualChoices<MascotCharacter>
+                    label={t.mascotCharacter}
+                    hideLabel
+                    columns={3}
+                    value={config.mascotCharacter ?? "santa"}
+                    options={[
+                      { value: "santa", label: t.mascotSanta, preview: <MascotPreview character="santa" enabled={animations && config.mascot} /> },
+                      { value: "crab", label: t.mascotCrab, preview: <MascotPreview character="crab" enabled={animations && config.mascot} /> },
+                      { value: "cat", label: t.mascotCat, preview: <MascotPreview character="cat" enabled={animations && config.mascot} /> },
+                      { value: "fox", label: t.mascotFox, preview: <MascotPreview character="fox" enabled={animations && config.mascot} /> },
+                      { value: "capybara", label: t.mascotCapybara, preview: <MascotPreview character="capybara" enabled={animations && config.mascot} /> },
+                      { value: "mochi", label: t.mascotMochi, preview: <MascotPreview character="mochi" enabled={animations && config.mascot} /> },
+                      { value: "girl", label: t.mascotGirl, preview: <MascotPreview character="girl" enabled={animations && config.mascot} /> },
+                    ]}
+                    onChange={(mascotCharacter) => update({ mascotCharacter }, true)}
+                    onReselect={(mascotCharacter) => update({ mascotCharacter }, true)}
+                  />
+                </SubRow>
+                <SubRow label={t.mascotAlwaysVisible} hint={t.mascotAlwaysVisibleHint} open={config.mascot}>
+                  <Toggle
+                    label={t.mascotAlwaysVisible}
+                    checked={config.mascotAlwaysVisible ?? true}
+                    onChange={(mascotAlwaysVisible) => update({ mascotAlwaysVisible })}
+                  />
+                </SubRow>
+                <SubRow label={t.mascotBreak} hint={t.mascotBreakHint} open={config.mascot}>
+                  <Toggle
+                    label={t.mascotBreak}
+                    checked={config.mascotBreakReminder ?? false}
+                    onChange={(mascotBreakReminder) => update({ mascotBreakReminder })}
+                  />
+                </SubRow>
+                <Row icon={<SettingIcon name="indicators" />} label={t.showIndicators}>
+                  <Toggle
+                    label={t.showIndicators}
+                    checked={config.showIndicators}
+                    onChange={(showIndicators) => update({ showIndicators })}
+                  />
+                </Row>
+                <Row icon={<SettingIcon name="recents" />} label={t.showRecents} hint={t.showRecentsHint}>
+                  <Toggle
+                    label={t.showRecents}
+                    checked={config.showRecents}
+                    onChange={(showRecents) => update({ showRecents })}
+                  />
+                </Row>
+                <Row icon={<SettingIcon name="divider" />} label={t.separatePinned} hint={t.separatePinnedHint}>
+                  <Toggle
+                    label={t.separatePinned}
+                    checked={config.separatePinned ?? true}
+                    onChange={(separatePinned) => update({ separatePinned })}
+                  />
+                </Row>
+                <Row icon={<SettingIcon name="jumpList" />} label={t.jumpLists} hint={t.jumpListsHint}>
+                  <Toggle
+                    label={t.jumpLists}
+                    checked={config.jumpLists}
+                    onChange={(jumpLists) => update({ jumpLists })}
+                  />
+                </Row>
+              </Card>
+              <div id="weather-settings">
+                <WeatherSettings config={config} texts={t} onChange={update} />
+              </div>
+              <Card>
+                <DockClockPreview
+                  on={config.dockClock ?? false}
+                  weather={config.weather ?? true}
+                  order={dockWidgets(config.dockWidgetOrder)}
+                  locale={config.language === "auto" ? navigator.language : config.language}
+                  wallpaper={wallpaper}
+                />
+                <Row label={t.dockClock} hint={t.dockClockHint}>
+                  <Toggle
+                    label={t.dockClock}
+                    checked={config.dockClock ?? false}
+                    onChange={(dockClock) => update({ dockClock })}
+                  />
+                </Row>
+              </Card>
+              <Card>
+                <FeatureTiles
+                  label={t.dockItems}
+                  columns={4}
+                >
+                  <FeatureTile key="start" label={t.showStart} preview={<DockItemPreview item="start" />} checked={config.showStart ?? true} onChange={(showStart) => update({ showStart })} />
+                  <FeatureTile key="explorer" label={t.pinExplorer} hint={t.pinExplorerHint} preview={<DockItemPreview item="explorer" />} checked={config.pinExplorer ?? true} onChange={(pinExplorer) => update({ pinExplorer })} />
+                  <FeatureTile key="downloads" label={t.showDownloads} preview={<DockItemPreview item="downloads" />} checked={config.showDownloads ?? true} onChange={(showDownloads) => update({ showDownloads })} />
+                  <FeatureTile key="trash" label={t.showTrash} preview={<DockItemPreview item="trash" />} checked={config.showTrash ?? true} onChange={(showTrash) => update({ showTrash })} />
+                </FeatureTiles>
+              </Card>
+              <Card>
+                <Row icon={<SettingIcon name="folder" />} label={t.shortcutsFolder} hint={config.shortcutsFolder ?? t.shortcutsFolderHint}>
+                  <div className="push-group">
+                    {config.shortcutsFolder ? (
+                      <button type="button" className="push" onClick={() => update({ shortcutsFolder: null })}>
+                        {t.shortcutsFolderRemove}
+                      </button>
+                    ) : null}
+                    <button type="button" className="push" onClick={chooseFolder}>
+                      {t.shortcutsFolderChoose}
+                    </button>
+                  </div>
+                </Row>
+              </Card>
+            </>
+          ) : section === "windows" ? (
+            <>
+              <Card title={t.groupMinimize}>
+                <Row icon={<SettingIcon name="genie" />} label={t.genie} hint={t.genieHint}>
+                  <Toggle
+                    label={t.genie}
+     review: <SpeedPreview speed="faster" />, detail: `${durationFormat.format(0.25)} s` },
+                    ]}
+                    onChange={(genieSpeed) => update({ genieSpeed })}
+                  />
+                </SubRow>
+                <SubRow label={t.genieOff} hint={t.genieOffHint} open={config.genie && !animations}>
+                  <button type="button" className="push" onClick={() => void openAnimationSettings()}>
+                    {t.genieOffAction}
+                  </button>
+                </SubRow>
+                <Row icon={<SettingIcon name="windows" />} label={t.showMinimized} hint={t.showMinimizedHint}>
+                  <Toggle
+                    label={t.showMinimized}
+                    checked={config.showMinimized}
+                    onChange={(showMinimized) => update({ showMinimized })}
+                  />
+                </Row>
+              </Card>
+              <Card title={t.windowPreviews}>
+                <VisualChoices<WindowPreviews>
+                  label
