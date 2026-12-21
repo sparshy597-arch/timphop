@@ -35,10 +35,10 @@ function Invoke-ReleaseDefenderScan([string]$Scanner, [string]$File) {
 }
 
 function Invoke-ReleaseAttachmentCheck([string]$File, [uri]$Source) {
-    if (-not ('MuelleRelease.AttachmentCheck' -as [type])) {
+    if (-not ('TimphopRelease.AttachmentCheck' -as [type])) {
         Add-Type -Path (Join-Path $PSScriptRoot 'ReleaseAttachmentCheck.cs') -ErrorAction Stop
     }
-    [MuelleRelease.AttachmentCheck]::Check($File, $Source.AbsoluteUri)
+    [TimphopRelease.AttachmentCheck]::Check($File, $Source.AbsoluteUri)
 }
 
 function Assert-ReleaseAntivirus([string[]]$Path, [string]$ReportDirectory, [string]$DownloadPath, [uri]$DownloadSource) {

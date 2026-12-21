@@ -129,7 +129,7 @@ pub(super) fn create_visual_surface(
         let visual = CreateWindowExW(
             style,
             VISUAL_WINDOW_CLASS,
-            w!("Muelle"),
+            w!("Timphop"),
             WS_POPUP,
             0,
             0,
@@ -215,7 +215,7 @@ pub(super) fn message_loop() {
                 let status = GetMessageW(&mut msg, None, 0, 0);
                 if status.0 <= 0 {
                     if status.0 < 0 {
-                        eprintln!("muelle: error al leer la cola de mensajes de Windows");
+                        eprintln!("timphop: error al leer la cola de mensajes de Windows");
                     }
                     return;
                 }
@@ -253,7 +253,7 @@ pub fn run() -> Result<()> {
         let input = CreateWindowExW(
             base | WINDOW_EX_STYLE::default(),
             class,
-            w!("Muelle"),
+            w!("Timphop"),
             WS_POPUP,
             0,
             0,
@@ -393,15 +393,15 @@ pub fn run() -> Result<()> {
         let _ = SetConsoleCtrlHandler(None, false);
         let _ = SetConsoleCtrlHandler(Some(on_console_ctrl), true);
 
-        // Apps uninstalled while Muelle was closed leave the dock.
+        // Apps uninstalled while Timphop was closed leave the dock.
         timphop_shell::log::line("inicio: aplicaciones y anclajes");
         if app.prune_missing_apps() {
             save_settings(&app.roster, &app.config);
         }
-        // Pins and unpins made on the Windows taskbar while Muelle was closed.
+        // Pins and unpins made on the Windows taskbar while Timphop was closed.
         // Already pruned just above: resolving every pin again is slow at sign-in.
         if let Err(error) = app.apply_taskbar_pins(false) {
-            eprintln!("muelle: apps fijadas de la barra de Windows: {error:#}");
+            eprintln!("timphop: apps fijadas de la barra de Windows: {error:#}");
         }
         timphop_shell::log::line("inicio: composición inicial del Dock");
         app.sync().context("inicio: componer el Dock")?;
@@ -621,7 +621,7 @@ impl App {
         if let Some(settings) = settings
             && let Err(error) = std::process::Command::new(settings).arg("--update").spawn()
         {
-            eprintln!("muelle: actualización: {error}");
+            eprintln!("timphop: actualización: {error}");
         }
     }
 
@@ -686,13 +686,13 @@ impl App {
         self.apply_menu_bar_setting();
         // Otherwise the bar shows no app name until the user switches windows.
         if let Err(error) = self.update_menu_bar_app() {
-            eprintln!("muelle: barra superior: {error:#}");
+            eprintln!("timphop: barra superior: {error:#}");
         }
         // Otherwise no bar is dimmed until the user switches windows.
         if self.config.menu_bar_dim_inactive {
             self.follow_focus();
             if let Err(error) = self.update_fullscreen() {
-                eprintln!("muelle: atenuar la barra de otras pantallas: {error:#}");
+                eprintln!("timphop: atenuar la barra de otras pantallas: {error:#}");
             }
         }
         timphop_shell::log::line(&format!(
@@ -711,7 +711,7 @@ impl App {
         }
         let window = self.input.0 as isize;
         self.taskbar_attempts = self.taskbar_attempts.saturating_add(1);
-        self.taskbar_worker = Some(thread::Builder::new().name("muelle-taskbar".into()).spawn(
+        self.taskbar_worker = Some(thread::Builder::new().name("timphop-taskbar".into()).spawn(
             move || {
                 // Only with the guard watching, which gives the taskbar back
                 // if the dock dies. At sign-in it may still be starting.

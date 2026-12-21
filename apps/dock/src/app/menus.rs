@@ -38,7 +38,7 @@ pub(super) fn run_outside(outside: Outside) {
     let submit = |action| {
         let result = shell_work::dispatch(action);
         if let Err(error) = result {
-            eprintln!("muelle: operación no iniciada: {error:#}");
+            eprintln!("timphop: operación no iniciada: {error:#}");
             shell_work::notify_not_started();
         }
     };
@@ -204,7 +204,7 @@ pub(super) fn run_outside(outside: Outside) {
             // Captured kernel handles are Send; no HWND or PID is resolved
             // again after the menu. Never wait on an unresponsive UI thread.
             let started = thread::Builder::new()
-                .name("muelle-end-task".into())
+                .name("timphop-end-task".into())
                 .spawn(move || {
                     if let Err(error) = target.terminate() {
                         timphop_shell::log::line(&format!("finalizar tarea: {error}"));
@@ -786,7 +786,7 @@ impl App {
             }
             CMD_REMOVE_FOLDER => {
                 if let Err(error) = forget_shortcuts_folder(&self.config) {
-                    eprintln!("muelle: {error}");
+                    eprintln!("timphop: {error}");
                 }
                 self.config.shortcuts_folder = None;
                 self.refresh()?;

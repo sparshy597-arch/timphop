@@ -43,7 +43,7 @@ use super::{
     window_of, with_app, with_app_then,
 };
 
-const MIRROR_CLASS: windows::core::PCWSTR = w!("MuelleDockMirror");
+const MIRROR_CLASS: windows::core::PCWSTR = w!("TimphopDockMirror");
 
 pub(super) struct DockMirror {
     pub(super) screen: RECT,
@@ -88,7 +88,7 @@ impl DockMirror {
                     | WS_EX_NOACTIVATE
                     | WS_EX_TRANSPARENT,
                 MIRROR_CLASS,
-                w!("Muelle"),
+                w!("Timphop"),
                 WS_POPUP,
                 0,
                 0,
@@ -103,7 +103,7 @@ impl DockMirror {
             let input = CreateWindowExW(
                 WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
                 MIRROR_CLASS,
-                w!("Muelle"),
+                w!("Timphop"),
                 WS_POPUP,
                 0,
                 0,

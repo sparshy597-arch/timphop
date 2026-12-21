@@ -1,5 +1,5 @@
 //! How the dock and Settings talk to the search window, which runs in its own
-//! process (`muelle.exe --search-worker`).
+//! process (`timphop.exe --search-worker`).
 
 use std::{env, path::PathBuf};
 
@@ -117,7 +117,7 @@ pub fn dictionary_folders() -> Vec<PathBuf> {
     let local = env::var_os("LOCALAPPDATA").map(PathBuf::from);
     let installed = local
         .iter()
-        .flat_map(|local| ["Muelle", "Spotlight"].map(|name| local.join(name).join("dictionary")));
+        .flat_map(|local| ["Timphop", "Spotlight"].map(|name| local.join(name).join("dictionary")));
     beside.into_iter().chain(installed).collect()
 }
 

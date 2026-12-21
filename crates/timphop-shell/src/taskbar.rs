@@ -40,7 +40,7 @@ const GHOST_STYLES: isize = (WS_EX_LAYERED.0 | WS_EX_TRANSPARENT.0) as isize;
 
 fn state_file() -> PathBuf {
     PathBuf::from(env::var_os("LOCALAPPDATA").unwrap_or_default())
-        .join("Muelle")
+        .join("Timphop")
         .join("taskbar-original")
 }
 
@@ -108,7 +108,7 @@ fn take_over_taskbars(bars: &[HWND], file: &std::path::Path) -> bool {
 }
 
 /// What the dock and its watchdog do when the dock stops: give the taskbar
-/// back, except while Windows shuts down, restarts or signs out with Muelle
+/// back, except while Windows shuts down, restarts or signs out with Timphop
 /// set to start again. Then the taskbar stays auto-hidden for the next
 /// sign-in; given back, Windows showed it in full at every start until the
 /// dock took it over again. Turning autostart off, quitting or uninstalling
@@ -182,7 +182,7 @@ fn restore_saved(file: &Path, mut restore: impl FnMut(Option<bool>) -> bool) -> 
     true
 }
 
-/// Whether `hwnd` is a taskbar Muelle has hidden. Windows still gives it the
+/// Whether `hwnd` is a taskbar Timphop has hidden. Windows still gives it the
 /// foreground when nothing else can take it (the last window closes, a
 /// full-screen app ends), and its focused "^" button then shows its tooltip,
 /// "Show hidden icons", in a popup of its own over the desktop (issue #48).
@@ -207,7 +207,7 @@ fn hidden_root(hwnd: HWND, bars: &[HWND]) -> Option<HWND> {
         .filter(|&bar| is_ghosted(bar))
 }
 
-/// Dismisses residual native tooltips owned by a taskbar Muelle has hidden.
+/// Dismisses residual native tooltips owned by a taskbar Timphop has hidden.
 /// Called on Dock entry, never per mouse move/frame. Leaves all other apps'
 /// tooltips and the notification-area flyout alone; no synchronous Explorer call.
 pub fn dismiss_hidden_tooltips() {
@@ -246,7 +246,7 @@ fn dismiss_taskbar_tooltips(bars: &[HWND]) {
 /// showed alone at the bottom of the screen, over the invisible taskbar.
 ///
 /// Call when a window moves: hides such a popup of Explorer's in the lower
-/// half of a display whose taskbar Muelle has hidden. Explorer's other
+/// half of a display whose taskbar Timphop has hidden. Explorer's other
 /// popups, such as the tooltips of the hidden-icons flyout under the menu
 /// bar, stay. One class check for any other window.
 pub fn hide_ghost_popup(hwnd: HWND) {
@@ -424,7 +424,7 @@ mod tests {
                 .map_err(io::Error::other)?
                 .as_nanos();
             let path = env::temp_dir().join(format!(
-                "muelle-taskbar-restore-{}-{unique}",
+                "timphop-taskbar-restore-{}-{unique}",
                 std::process::id()
             ));
             fs::OpenOptions::new()
@@ -518,7 +518,7 @@ mod tests {
 
     #[test]
     fn an_absent_shell_does_not_save_a_false_original_taskbar_state() {
-        let file = env::temp_dir().join(format!("muelle-absent-shell-{}.txt", std::process::id()));
+        let file = env::temp_dir().join(format!("timphop-absent-shell-{}.txt", std::process::id()));
         assert!(!file.exists());
         assert!(!take_over_taskbars(&[], &file));
         assert!(!file.exists());
@@ -538,7 +538,7 @@ mod tests {
             let window = CreateWindowExW(
                 Default::default(),
                 w!("STATIC"),
-                w!("Muelle taskbar test"),
+                w!("Timphop taskbar test"),
                 WS_POPUP,
                 0,
                 0,

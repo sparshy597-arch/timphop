@@ -104,12 +104,12 @@ fn main() {
         RegisterClassW(&WNDCLASSW {
             lpfnWndProc: Some(proc),
             hInstance: instance.into(),
-            lpszClassName: w!("MuelleSpikeCaption"),
+            lpszClassName: w!("TimphopSpikeCaption"),
             ..Default::default()
         });
         let Ok(hwnd) = CreateWindowExW(
             Default::default(),
-            w!("MuelleSpikeCaption"),
+            w!("TimphopSpikeCaption"),
             w!("caption"),
             WS_OVERLAPPEDWINDOW,
             300,

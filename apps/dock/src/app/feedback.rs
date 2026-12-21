@@ -171,7 +171,7 @@ pub(super) fn query_bin_in_background() {
     }
     let window = MAIN_WINDOW.load(Ordering::Relaxed);
     let spawned = thread::Builder::new()
-        .name("muelle-recycle-query".into())
+        .name("timphop-recycle-query".into())
         .spawn(move || {
             power::set_thread_efficiency(true);
             // SAFETY: COM is initialized and released on this thread; the message
@@ -198,7 +198,7 @@ pub(super) fn query_bin_in_background() {
         });
     if let Err(error) = spawned {
         BIN_QUERY.0.store(0, Ordering::Release);
-        eprintln!("muelle: no se pudo consultar la Papelera: {error}");
+        eprintln!("timphop: no se pudo consultar la Papelera: {error}");
     }
 }
 
@@ -633,7 +633,7 @@ impl App {
 
     pub(super) fn sync_badge_visuals(&mut self) -> Result<()> {
         // Windows' own switch for taskbar badges ("Show badges on taskbar
-        // apps"), which Muelle follows as the taskbar does.
+        // apps"), which Timphop follows as the taskbar does.
         let shown = self.attention_enabled;
         crate::overlays::retain(|hwnd| self.windows.iter().any(|window| window.hwnd == hwnd));
         // An app's own overlay says more than the attention dot: it replaces it.
@@ -804,7 +804,7 @@ mod attention_tests {
             CreateWindowExW(
                 WS_EX_TOOLWINDOW,
                 w!("STATIC"),
-                w!("Muelle badge receiver test"),
+                w!("Timphop badge receiver test"),
                 WS_POPUP,
                 -32000,
                 -32000,
@@ -820,7 +820,7 @@ mod attention_tests {
             CreateWindowExW(
                 WS_EX_APPWINDOW | WS_EX_NOACTIVATE,
                 w!("STATIC"),
-                w!("Muelle native attention test"),
+                w!("Timphop native attention test"),
                 WS_OVERLAPPEDWINDOW,
                 -32000,
                 -32000,

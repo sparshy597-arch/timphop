@@ -62,7 +62,7 @@ pub const STRINGS: Strings = Strings {
     verb: "глагол",
     adjective: "прилагательное",
     adverb: "наречие",
-    own_settings: "Параметры поиска Muelle",
+    own_settings: "Параметры поиска Timphop",
     own_settings_note: "Настройки этого окна поиска",
     pages: [
         "Дисплей",

@@ -798,7 +798,7 @@ fn open_item(id_list: &[u8], program: Option<&str>) -> windows::core::Result<()>
         nShow: SW_SHOWNORMAL.0,
         ..Default::default()
     };
-    // The program opening the item starts in its own folder, not in Muelle's.
+    // The program opening the item starts in its own folder, not in Timphop's.
     let directory = program.and_then(crate::launcher::start_folder);
     if let (Some(file_name), Some(parameters)) = (&file_name, &parameters) {
         request.lpFile = PCWSTR(file_name.as_ptr());
@@ -1028,9 +1028,9 @@ mod tests {
     #[test]
     fn icon_locations_expand_known_variables_and_keep_the_rest() {
         // SAFETY: Only this test reads the variable.
-        unsafe { std::env::set_var("MUELLE_JUMP_TEST", r"C:\Apps") };
+        unsafe { std::env::set_var("TIMPHOP_JUMP_TEST", r"C:\Apps") };
         assert_eq!(
-            expand_variables(r"%MUELLE_JUMP_TEST%\app.exe"),
+            expand_variables(r"%TIMPHOP_JUMP_TEST%\app.exe"),
             r"C:\Apps\app.exe"
         );
         assert_eq!(expand_variables("%NO_SUCH_VAR_X%\\a"), "%NO_SUCH_VAR_X%\\a");

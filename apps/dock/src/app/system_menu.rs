@@ -44,7 +44,7 @@ use super::{App, MENU_TITLE_CHARS, Outside, preferences::explorer_id, shorten};
 
 const ABOUT: u32 = 1;
 const WINDOWS_SETTINGS: u32 = 2;
-const MUELLE_SETTINGS: u32 = 3;
+const TIMPHOP_SETTINGS: u32 = 3;
 const STORE: u32 = 4;
 const RECENT: u32 = 5;
 const FORCE_FRONT: u32 = 6;
@@ -139,7 +139,7 @@ impl Act {
     /// question nor sleeping may hold up the dock.
     fn perform(self) {
         let started = thread::Builder::new()
-            .name("muelle-system".into())
+            .name("timphop-system".into())
             .spawn(move || {
                 if let Some(question) = self.question() {
                     if ASKING.swap(true, Ordering::SeqCst) {
@@ -167,7 +167,7 @@ fn confirmed(question: &str) -> bool {
         MessageBoxW(
             None,
             &HSTRING::from(question),
-            w!("Muelle"),
+            w!("Timphop"),
             MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2 | MB_SETFOREGROUND | MB_SYSTEMMODAL,
         )
     };
@@ -233,7 +233,7 @@ fn main_items(front: Option<&str>, user: &str) -> Vec<MenuItem> {
         MenuItem::action(ABOUT, text.system_about),
         MenuItem::Separator,
         MenuItem::action(WINDOWS_SETTINGS, text.system_windows_settings),
-        MenuItem::action(MUELLE_SETTINGS, text.system_muelle_settings),
+        MenuItem::action(TIMPHOP_SETTINGS, text.system_timphop_settings),
         MenuItem::action(STORE, text.system_store),
         MenuItem::Separator,
         MenuItem::action(RECENT, text.system_recent),
@@ -313,7 +313,7 @@ pub(crate) fn show(request: Request, owner: HWND) -> Option<Outside> {
     match below(&main_items(front_name, &user))? {
         ABOUT => return open("ms-settings:about"),
         WINDOWS_SETTINGS => return open("ms-settings:"),
-        MUELLE_SETTINGS => {
+        TIMPHOP_SETTINGS => {
             return Some(Outside::OpenSettings {
                 page: crate::shell_work::SettingsPage::Any,
                 point: anchor,

@@ -102,7 +102,7 @@ pub(super) const TEXT: Strings = Strings {
     jump_tasks: "কাজ",
     system_about: "এই PC সম্পর্কে",
     system_windows_settings: "Windows সেটিংস…",
-    system_muelle_settings: "timphop সেটিংস…",
+    system_timphop_settings: "timphop সেটিংস…",
     system_store: "Microsoft Store…",
     system_recent: "সাম্প্রতিক আইটেম…",
     system_no_recent: "কোনো সাম্প্রতিক অ্যাপ নেই",

@@ -487,7 +487,7 @@ mod activation_tests {
                 CreateWindowExW(
                     WS_EX_TOOLWINDOW,
                     w!("STATIC"),
-                    w!("Muelle activation test"),
+                    w!("Timphop activation test"),
                     WS_OVERLAPPEDWINDOW,
                     -32000,
                     -32000,

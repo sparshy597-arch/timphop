@@ -11,7 +11,7 @@ impl Directory {
     pub(super) fn new() -> Self {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
         Self(long_temp_dir().join(format!(
-            "muelle-wallpaper-test-{}-{}",
+            "timphop-wallpaper-test-{}-{}",
             std::process::id(),
             NEXT.fetch_add(1, Ordering::Relaxed)
         )))

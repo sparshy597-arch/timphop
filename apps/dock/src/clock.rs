@@ -144,7 +144,7 @@ mod tests {
     };
 
     /// Draws the four clocks (wide and narrow, dark and light) at the top
-    /// left of the screen; with `MUELLE_CLOCK_SHOT` set they stay a moment
+    /// left of the screen; with `TIMPHOP_CLOCK_SHOT` set they stay a moment
     /// to be captured.
     #[test]
     #[ignore = "native: draws on screen"]
@@ -194,7 +194,7 @@ mod tests {
                 cards.push(Card::new(&gfx, key, &face)?);
             }
         }
-        if std::env::var_os("MUELLE_CLOCK_SHOT").is_some() {
+        if std::env::var_os("TIMPHOP_CLOCK_SHOT").is_some() {
             use windows::Win32::UI::WindowsAndMessaging::{
                 DispatchMessageW, MSG, PM_REMOVE, PeekMessageW,
             };

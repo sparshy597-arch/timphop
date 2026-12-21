@@ -116,7 +116,7 @@ pub struct Strings {
     pub jump_tasks: &'static str,
     pub system_about: &'static str,
     pub system_windows_settings: &'static str,
-    pub system_muelle_settings: &'static str,
+    pub system_timphop_settings: &'static str,
     pub system_store: &'static str,
     pub system_recent: &'static str,
     pub system_no_recent: &'static str,

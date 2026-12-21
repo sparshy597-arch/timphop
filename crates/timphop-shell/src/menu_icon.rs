@@ -1,5 +1,5 @@
 //! The user's own picture for the menu bar's icon: what is accepted, the copy
-//! Muelle keeps, and its pixels. Settings states these rules; both it and the
+//! Timphop keeps, and its pixels. Settings states these rules; both it and the
 //! dock apply them here.
 
 use std::{
@@ -93,7 +93,7 @@ pub fn load(path: &Path, side: u32) -> Result<IconImage, Problem> {
 
 fn folder() -> PathBuf {
     PathBuf::from(env::var_os("APPDATA").unwrap_or_default())
-        .join("Muelle")
+        .join("Timphop")
         .join("menu-icons")
 }
 
@@ -147,7 +147,7 @@ mod tests {
     }
 
     fn scratch(name: &str) -> PathBuf {
-        let folder = env::temp_dir().join(format!("muelle-icon-{}-{name}", std::process::id()));
+        let folder = env::temp_dir().join(format!("timphop-icon-{}-{name}", std::process::id()));
         let _ = fs::remove_dir_all(&folder);
         fs::create_dir_all(&folder).unwrap();
         folder

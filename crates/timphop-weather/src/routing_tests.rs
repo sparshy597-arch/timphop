@@ -283,7 +283,7 @@ fn persistent_cache_survives_restart_and_respects_expiry_and_conditionals()
         }
     }
     let folder = Folder(std::env::temp_dir().join(format!(
-        "muelle-weather-cache-{}-{}",
+        "timphop-weather-cache-{}-{}",
         std::process::id(),
         SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos()
     )));

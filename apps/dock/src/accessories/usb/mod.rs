@@ -258,7 +258,7 @@ impl Sources {
             let (jobs, receive) = mpsc::sync_channel::<Job>(1);
             let (tx, full) = (tx.clone(), full.clone());
             thread::Builder::new()
-                .name("muelle-usb-query".into())
+                .name("timphop-usb-query".into())
                 .spawn(move || {
                     while let Ok(job) = receive.recv() {
                         let result = probe(&job.paths);

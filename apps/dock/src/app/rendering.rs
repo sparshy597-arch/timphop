@@ -844,7 +844,7 @@ mod separator_tests {
             entry(
                 ItemKind::Separator,
                 Role::Separator,
-                Some("muelle:separator:1"),
+                Some("timphop:separator:1"),
             ),
         ];
         let rects = [line(100.0), line(200.0)];

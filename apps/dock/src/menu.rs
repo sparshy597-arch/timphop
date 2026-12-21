@@ -197,7 +197,7 @@ fn show_at(
     match Popup::open(gfx, owner, items, anchor, look, placement, origin) {
         Ok(popup) => popup.run(),
         Err(error) => {
-            eprintln!("muelle: menú: {error:#}");
+            eprintln!("timphop: menú: {error:#}");
             show_native(owner, items, anchor, !look.light, placement)
         }
     }
@@ -595,9 +595,9 @@ impl Popup {
         let (w, h) = (w + pad as i32 * 2, h + pad as i32 * 2);
 
         let hwnd = if spring.is_some() {
-            create_window(w!("MuelleSpringMenu"), false)?
+            create_window(w!("TimphopSpringMenu"), false)?
         } else {
-            create_window(w!("MuelleMenu"), true)?
+            create_window(w!("TimphopMenu"), true)?
         };
         // SAFETY: `hwnd` is the live window created above.
         let target = unsafe {
@@ -955,7 +955,7 @@ fn create_window(class: PCWSTR, framed: bool) -> Result<HWND> {
         let hwnd = CreateWindowExW(
             WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
             class,
-            w!("Muelle"),
+            w!("Timphop"),
             WS_POPUP,
             0,
             0,
@@ -1367,7 +1367,7 @@ mod tests {
             CreateWindowExW(
                 Default::default(),
                 w!("STATIC"),
-                w!("Muelle menu test"),
+                w!("Timphop menu test"),
                 WS_POPUP,
                 0,
                 0,

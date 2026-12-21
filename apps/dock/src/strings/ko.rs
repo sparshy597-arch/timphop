@@ -102,7 +102,7 @@ pub(super) const TEXT: Strings = Strings {
     remove_from_dock: "독에서 제거(&R)",
     system_about: "이 PC 정보",
     system_windows_settings: "Windows 설정…",
-    system_muelle_settings: "timphop 설정…",
+    system_timphop_settings: "timphop 설정…",
     system_store: "Microsoft Store…",
     system_recent: "최근 항목…",
     system_no_recent: "최근 앱 없음",

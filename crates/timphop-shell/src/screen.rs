@@ -61,7 +61,7 @@ use windows::{
 
 use crate::icons::IconImage;
 
-const CAPTURE_MODE_ENV: &str = "MUELLE_CAPTURE_MODE";
+const CAPTURE_MODE_ENV: &str = "TIMPHOP_CAPTURE_MODE";
 const DUPL_DEADLINE: Duration = Duration::from_millis(80);
 const SRGB_LUT_MAX: usize = 16_383;
 // Bit flags inside `DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO.Anonymous.value` (`wingdi.h`).

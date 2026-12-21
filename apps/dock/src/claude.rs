@@ -1,4 +1,4 @@
-//! Claude Code notices. Claude Code runs `muelle --claude-hook`, which leaves
+//! Claude Code notices. Claude Code runs `timphop --claude-hook`, which leaves
 //! small files for the menu bar. It never answers anything: permissions and
 //! questions are answered in Claude Code's own window.
 
@@ -29,7 +29,7 @@ use windows::{
 
 /// Tells the dock that the notices changed.
 pub const CHANGED: u32 = WM_APP + 40;
-/// The command line that makes Muelle act as Claude Code's hook.
+/// The command line that makes Timphop act as Claude Code's hook.
 pub const FLAG: &str = "--claude-hook";
 /// Used by the uninstaller: takes the hooks out of Claude Code's settings.
 pub const REMOVE_FLAG: &str = "--remove-claude-hooks";
@@ -62,7 +62,7 @@ pub struct Notice {
 }
 
 fn directory() -> Option<PathBuf> {
-    Some(PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("Muelle\\claude"))
+    Some(PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("Timphop\\claude"))
 }
 
 fn now_ms() -> u64 {
@@ -142,7 +142,7 @@ pub fn in_front(notice: &Notice) -> bool {
 
 // ---- The hook: a short-lived process started by Claude Code ----
 
-/// `muelle --claude-hook`. It never fails the hook.
+/// `timphop --claude-hook`. It never fails the hook.
 pub fn hook_main() {
     let mut input = Vec::new();
     if std::io::stdin()
@@ -367,15 +367,15 @@ const HOOKS: [(&str, u64); 4] = [
     ("UserPromptSubmit", 10),
 ];
 
-/// Adds or removes Muelle's hooks in `~/.claude/settings.json`, off the UI
+/// Adds or removes Timphop's hooks in `~/.claude/settings.json`, off the UI
 /// thread. Nothing happens without Claude Code.
 pub fn sync_settings(enabled: bool) {
     let _ = std::thread::Builder::new()
-        .name("muelle-claude-settings".into())
+        .name("timphop-claude-settings".into())
         .spawn(move || apply_settings(enabled));
 }
 
-/// `muelle --remove-claude-hooks`: nothing stays pointing at a deleted file.
+/// `timphop --remove-claude-hooks`: nothing stays pointing at a deleted file.
 pub fn remove_settings() {
     apply_settings(false);
     timphop_shell::log::flush();
@@ -422,7 +422,7 @@ fn edit_file(path: &Path, exe: Option<&String>) -> Result<bool, String> {
     if *object == before {
         return Ok(false);
     }
-    let backup = path.with_extension("json.bak-muelle");
+    let backup = path.with_extension("json.bak-timphop");
     if path.exists() && !backup.exists() {
         std::fs::copy(path, backup).map_err(|error| error.to_string())?;
     }
@@ -438,7 +438,7 @@ fn ours(hook: &Value) -> bool {
         .is_some_and(|args| args.iter().any(|arg| arg.as_str() == Some(FLAG)))
 }
 
-/// Takes Muelle's hooks out and, with an executable, puts them back after
+/// Takes Timphop's hooks out and, with an executable, puts them back after
 /// everyone else's.
 fn edit(root: &mut Map<String, Value>, exe: Option<&str>) -> Result<(), String> {
     if let Some(hooks) = root.get_mut("hooks") {
@@ -501,7 +501,7 @@ mod tests {
     use anyhow::{Context, Result};
 
     fn temporary(name: &str) -> Result<PathBuf> {
-        let dir = std::env::temp_dir().join(format!("muelle-{name}-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("timphop-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir)?;
         Ok(dir)
@@ -559,7 +559,7 @@ mod tests {
         );
         assert!(edit_file(&path, None).map_err(anyhow::Error::msg)?);
         assert_eq!(std::fs::read_to_string(&path)?, original);
-        // Without Muelle's hooks there is nothing to rewrite.
+        // Without Timphop's hooks there is nothing to rewrite.
         assert!(!edit_file(&path, None).map_err(anyhow::Error::msg)?);
         std::fs::write(&path, "not json")?;
         assert!(edit_file(&path, Some(&exe)).is_err());

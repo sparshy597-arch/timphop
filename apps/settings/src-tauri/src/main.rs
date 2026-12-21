@@ -1,4 +1,4 @@
-//! Muelle settings: a separate process that exists only while its window is
+//! Timphop settings: a separate process that exists only while its window is
 //! open. It edits the configuration file and tells the dock to reload it.
 //!
 //! With `--update` it opens no window: the dock starts it that way once a
@@ -122,7 +122,7 @@ fn log_frontend_error(context: String, message: String) {
     ));
 }
 
-/// The defaults live in `muelle-config`; the window asks for them to reset.
+/// The defaults live in `timphop-config`; the window asks for them to reset.
 #[tauri::command]
 fn default_config() -> Config {
     Config::default()

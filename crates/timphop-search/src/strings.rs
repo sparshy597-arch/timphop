@@ -1,4 +1,4 @@
-//! The search window's text, in the language Muelle shows. `{text}`, `{site}`
+//! The search window's text, in the language Timphop shows. `{text}`, `{site}`
 //! and `{list}` are replaced when the text is used. What the user types to
 //! ask for something (`define`, `in:`) is the same in every language.
 
@@ -124,7 +124,7 @@ pub struct Strings {
     pub adjective: &'static str,
     pub adverb: &'static str,
 
-    /// The result that opens Muelle's settings.
+    /// The result that opens Timphop's settings.
     pub own_settings: &'static str,
     pub own_settings_note: &'static str,
     pub pages: [&'static str; PAGES.len()],

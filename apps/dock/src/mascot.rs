@@ -1211,11 +1211,11 @@ pub enum Act {
     Offline,
     /// The network is back after being lost.
     Online,
-    /// The first time Muelle is seen today: it crosses the dock and waves.
+    /// The first time Timphop is seen today: it crosses the dock and waves.
     Greeting,
     /// The recycle bin was emptied.
     Tidy,
-    /// Muelle was updated: the first start of a new version.
+    /// Timphop was updated: the first start of a new version.
     Updated,
     /// A long stretch of work without a pause: time for a break.
     Rest,
@@ -1923,7 +1923,7 @@ fn sprite(gfx: &Gfx, image: &IconImage) -> Result<SpriteVisual> {
 /// raises itself whenever it redraws).
 fn create_window(rect: RECT, owner: Option<HWND>) -> Result<HWND> {
     static CLASS: std::sync::OnceLock<()> = std::sync::OnceLock::new();
-    let class = w!("MuelleMascot");
+    let class = w!("TimphopMascot");
     // SAFETY: The class is registered once; the window is destroyed by
     // `Mascot::drop`, or by the caller if building the act fails.
     unsafe {

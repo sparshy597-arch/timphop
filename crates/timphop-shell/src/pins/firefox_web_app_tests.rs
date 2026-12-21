@@ -27,7 +27,7 @@ fn firefox_web_apps_are_apps_of_their_own_but_its_tabs_and_profiles_are_not()
     }
     let _apartment = Apartment;
     let unique = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
-    let folder = env::temp_dir().join(format!("muelle-firefox-{}-{unique}", std::process::id()));
+    let folder = env::temp_dir().join(format!("timphop-firefox-{}-{unique}", std::process::id()));
     fs::create_dir(&folder)?;
     let folder = Folder(folder);
     // An existing path for the shell's property handler; never run.

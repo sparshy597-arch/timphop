@@ -98,7 +98,7 @@ impl Watch {
         let (ready, opened) = mpsc::channel();
         let window = window.0 as isize;
         let thread = thread::Builder::new()
-            .name("muelle-badges".into())
+            .name("timphop-badges".into())
             .spawn(move || {
                 crate::power::set_thread_efficiency(true);
                 let Some(database) = Database::open(&path) else {

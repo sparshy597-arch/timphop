@@ -1,4 +1,4 @@
-//! How other Muelle processes talk to the running dock.
+//! How other Timphop processes talk to the running dock.
 
 use windows::{
     Win32::{
@@ -46,7 +46,7 @@ pub fn notify_config_changed_with_preview(preview_mascot: bool) {
     }
 }
 
-/// Refreshes Muelle's backdrop after a successful wallpaper change. Posting
+/// Refreshes Timphop's backdrop after a successful wallpaper change. Posting
 /// only to our window neither waits for nor wakes unrelated applications.
 pub fn notify_wallpaper_changed() {
     // SAFETY: No pointers or borrowed data cross the process boundary.

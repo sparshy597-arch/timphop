@@ -46,7 +46,7 @@ impl Default for IconCache {
     fn default() -> Self {
         Self::new(
             PathBuf::from(env::var_os("LOCALAPPDATA").unwrap_or_default())
-                .join("Muelle")
+                .join("Timphop")
                 .join("icons"),
         )
     }
@@ -72,7 +72,7 @@ impl IconCache {
         if let Some(profile) = crate::browser_profiles::Profile::parse(id) {
             return self.profile_visual(id, &profile, size);
         }
-        // A program pinned from a shortcut Muelle keeps shows that shortcut's
+        // A program pinned from a shortcut Timphop keeps shows that shortcut's
         // name and icon ("Launch Hidden", not "Windows Based Script Host"),
         // as the taskbar does. Part of the key, so replacing or removing the
         // shortcut never shows a stale label.
@@ -327,7 +327,7 @@ mod tests {
 
     #[test]
     fn stamp_of_should_follow_file_modification_time() {
-        let file = env::temp_dir().join(format!("muelle-stamp-{}", std::process::id()));
+        let file = env::temp_dir().join(format!("timphop-stamp-{}", std::process::id()));
         let _ = fs::write(&file, b"x");
         let expected = fs::metadata(&file)
             .and_then(|meta| meta.modified())

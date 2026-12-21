@@ -321,7 +321,7 @@ mod tests {
                 CreateWindowExW(
                     WINDOW_EX_STYLE(0),
                     w!("STATIC"),
-                    w!("Muelle power test"),
+                    w!("Timphop power test"),
                     WS_POPUP,
                     0,
                     0,

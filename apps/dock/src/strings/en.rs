@@ -93,7 +93,7 @@ pub(super) const TEXT: Strings = Strings {
     remove_from_dock: "&Remove from Dock",
     system_about: "About This PC",
     system_windows_settings: "Windows Settings…",
-    system_muelle_settings: "timphop Settings…",
+    system_timphop_settings: "timphop Settings…",
     system_store: "Microsoft Store…",
     system_recent: "Recent Items…",
     system_no_recent: "No recent apps",

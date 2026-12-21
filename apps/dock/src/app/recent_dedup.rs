@@ -333,7 +333,7 @@ pub(super) fn is_installer_or_updater(id: &str, display_name: Option<&str>) -> b
 
 fn is_filesystem_binary(id: &str) -> bool {
     !id.starts_with("shell:")
-        && !id.starts_with("muelle:")
+        && !id.starts_with("timphop:")
         && !is_shortcut(id)
         && (is_program(id) || has_extension(id, "tmp"))
 }
@@ -626,7 +626,7 @@ mod tests {
         let cases = [
             (r"c:\windows\system32\msiexec.exe", None),
             (
-                r"c:\users\alex\appdata\local\temp\is-k83f2.tmp\muelle.tmp",
+                r"c:\users\alex\appdata\local\temp\is-k83f2.tmp\timphop.tmp",
                 None,
             ),
             (
@@ -638,7 +638,7 @@ mod tests {
                 None,
             ),
             (r"c:\users\alex\appdata\local\squirreltemp\setup.exe", None),
-            (r"c:\users\alex\downloads\muelle_0.1.36_x64-setup.exe", None),
+            (r"c:\users\alex\downloads\timphop_0.1.36_x64-setup.exe", None),
             (r"c:\users\alex\downloads\chromesetup.exe", None),
             (
                 r"c:\users\alex\downloads\vscodeusersetup-x64-1.99.0.exe",
@@ -721,7 +721,7 @@ mod tests {
                 r"c:\users\alex\desktop\Setup Guide.lnk",
                 Some("Setup Guide"),
             ),
-            (r"muelle:browser-profile:chrome:Default", Some("Chrome")),
+            (r"timphop:browser-profile:chrome:Default", Some("Chrome")),
         ];
         for (id, name) in cases {
             assert!(
@@ -748,7 +748,7 @@ mod tests {
 
     #[test]
     fn skips_deleted_local_executables_when_closing() {
-        let deleted = r"c:\users\alex\downloads\nonexistent_muelle_test_binary_987654321.exe";
+        let deleted = r"c:\users\alex\downloads\nonexistent_timphop_test_binary_987654321.exe";
         assert!(!should_remember_recent(deleted, Some("Generic Binary")));
     }
 }

@@ -452,7 +452,7 @@ fn halved(image: &IconImage) -> IconImage {
 /// A transparent, click-through window that covers `screen` during a flight.
 fn create_window(screen: RECT) -> Option<HWND> {
     static CLASS: OnceLock<bool> = OnceLock::new();
-    let class = w!("MuelleFlight");
+    let class = w!("TimphopFlight");
     // SAFETY: Standard class registration and window creation on the UI
     // thread; the window is destroyed here on failure, or by `Flight::drop`.
     unsafe {
@@ -780,7 +780,7 @@ impl Flight {
         let (sender, shot) = channel();
         let (packed, packing) = channel();
         let capture = thread::Builder::new()
-            .name("muelle-capture".into())
+            .name("timphop-capture".into())
             .spawn(move || {
                 let image = screen::capture(visible).map(|image| Arc::new(turn.image(image)));
                 drop(capture_permit);
@@ -1387,7 +1387,7 @@ mod native_tests {
                 CreateWindowExW(
                     WS_EX_TOPMOST | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
                     w!("STATIC"),
-                    w!("Muelle flight stacking regression"),
+                    w!("Timphop flight stacking regression"),
                     WS_POPUP,
                     -32000,
                     -32000,
@@ -1444,7 +1444,7 @@ mod native_tests {
             CreateWindowExW(
                 WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
                 w!("STATIC"),
-                w!("Muelle animation test"),
+                w!("Timphop animation test"),
                 WS_OVERLAPPEDWINDOW,
                 10,
                 10,

@@ -52,7 +52,7 @@ pub(super) fn unpack(bytes: &[u8]) -> Option<IconImage> {
 pub(super) fn unpack_later(bytes: Arc<[u8]>) -> Option<Receiver<Option<IconImage>>> {
     let (sender, receiver) = channel();
     thread::Builder::new()
-        .name("muelle-genie-copy".into())
+        .name("timphop-genie-copy".into())
         .spawn(move || {
             let _ = sender.send(unpack(&bytes));
         })

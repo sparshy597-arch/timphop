@@ -232,7 +232,7 @@ mod tests {
             CreateWindowExW(
                 WINDOW_EX_STYLE::default(),
                 w!("STATIC"),
-                w!("Muelle isolated panel placement"),
+                w!("Timphop isolated panel placement"),
                 WS_POPUP,
                 0,
                 0,

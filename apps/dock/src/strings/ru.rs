@@ -106,7 +106,7 @@ pub(super) const TEXT: Strings = Strings {
     remove_from_dock: "&Убрать из Dock",
     system_about: "Об этом ПК",
     system_windows_settings: "Параметры Windows…",
-    system_muelle_settings: "Параметры timphop…",
+    system_timphop_settings: "Параметры timphop…",
     system_store: "Microsoft Store…",
     system_recent: "Недавние элементы…",
     system_no_recent: "Нет недавних приложений",

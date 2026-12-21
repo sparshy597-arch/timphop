@@ -1167,7 +1167,7 @@ mod tests {
             app("Report Maker"),
             file("C:\\report.txt"),
             Entry::new(Kind::Setting, "Report settings", "ms-settings:x"),
-            Entry::new(Kind::Setting, "Report window", "muelle:search-settings"),
+            Entry::new(Kind::Setting, "Report window", "timphop:search-settings"),
         ];
         let mut config = settings();
         config.show_apps = false;

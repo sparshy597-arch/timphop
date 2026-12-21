@@ -6,7 +6,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
     let [latitude, longitude] = arguments.as_slice() else {
         return Err(
-            "usage: cargo run -p muelle-weather --example forecast -- <latitude> <longitude>"
+            "usage: cargo run -p timphop-weather --example forecast -- <latitude> <longitude>"
                 .into(),
         );
     };

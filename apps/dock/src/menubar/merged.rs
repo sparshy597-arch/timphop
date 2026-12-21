@@ -45,7 +45,7 @@ pub(super) fn content_span(merged: Span, scale: f32) -> Span {
     }
 }
 
-/// Draws the grown notch using Muelle's active popup `theme` and returns the
+/// Draws the grown notch using Timphop's active popup `theme` and returns the
 /// layer under the row of figures, `bar_height` down and between the
 /// shoulders, for the popup's content.
 pub(super) fn merged_surface(

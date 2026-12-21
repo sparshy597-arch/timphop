@@ -1066,7 +1066,7 @@ mod tests {
     }
 
     /// A contact sheet of real icons, original and on tiles, on a light and
-    /// a dark Dock: `muelle-tiles.bgra` in the temp folder (BGRA rows).
+    /// a dark Dock: `timphop-tiles.bgra` in the temp folder (BGRA rows).
     #[test]
     #[ignore = "Reads real app icons and writes an image to the temp folder"]
     fn native_contact_sheet_of_real_icons() -> Result<(), Box<dyn std::error::Error>> {
@@ -1161,7 +1161,7 @@ mod tests {
                 }
             }
         }
-        let path = std::env::temp_dir().join("muelle-tiles.bgra");
+        let path = std::env::temp_dir().join("timphop-tiles.bgra");
         std::fs::write(&path, sheet)?;
         eprintln!("{}x{} {}", width, height, path.display());
         Ok(())

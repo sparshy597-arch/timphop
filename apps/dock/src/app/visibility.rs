@@ -688,7 +688,7 @@ impl App {
         // Updating an app name can fail transiently; it must never prevent
         // the dock or bar from returning after full-screen mode.
         if let Err(error) = self.update_menu_bar_app() {
-            eprintln!("muelle: nombre de la barra superior: {error:#}");
+            eprintln!("timphop: nombre de la barra superior: {error:#}");
         }
         self.sync_companion();
         self.sync_weather();

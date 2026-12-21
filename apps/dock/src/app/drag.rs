@@ -470,7 +470,7 @@ impl App {
             }),
             DropAction::Pin { id, before } => {
                 // A dropped shortcut that is needed to open the app (it has
-                // arguments, or opens a script) is kept as Muelle's own copy,
+                // arguments, or opens a script) is kept as Timphop's own copy,
                 // so the pin keeps working if the original is deleted.
                 let id = match files.first() {
                     Some(file) if tracker::is_shortcut(file) => {

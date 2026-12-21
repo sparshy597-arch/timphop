@@ -55,7 +55,7 @@ impl Visuals {
         Self::start(window, message, |id, variant| {
             IconCache::default()
                 .get_variant(id, variant, ICON_SIZE)
-                .inspect_err(|error| eprintln!("muelle: {error}"))
+                .inspect_err(|error| eprintln!("timphop: {error}"))
                 .ok()
         })
     }
@@ -76,7 +76,7 @@ impl Visuals {
             let load = Arc::clone(&load);
             let window = Arc::clone(&window);
             thread::Builder::new()
-                .name(format!("muelle-icons-{index}"))
+                .name(format!("timphop-icons-{index}"))
                 .spawn(move || {
                     power::set_thread_efficiency(true);
                     // SAFETY: Each worker owns its COM apartment and balances

@@ -481,7 +481,7 @@ mod tests {
             Entry::new(Kind::App, "A", "shell:AppsFolder\\a"),
             Entry::new(Kind::App, "B", "shell:AppsFolder\\b"),
         ];
-        let path = std::env::temp_dir().join(format!("muelle-pins-{}", std::process::id()));
+        let path = std::env::temp_dir().join(format!("timphop-pins-{}", std::process::id()));
         let mut pins = Pins::load(path.clone());
         let shown = pins.entries(&apps, &["B".into(), "missing".into()]);
         assert_eq!(shown.len(), 1);

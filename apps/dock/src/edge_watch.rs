@@ -219,7 +219,7 @@ impl EdgeWatch {
     pub fn start(window: HWND) -> Result<Self> {
         let (sender, receiver) = std::sync::mpsc::channel();
         let join = thread::Builder::new()
-            .name("muelle-edge".into())
+            .name("timphop-edge".into())
             .spawn(move || {
                 // SAFETY: This thread owns the message queue and timer.
                 unsafe {
@@ -321,7 +321,7 @@ mod tests {
             let window = CreateWindowExW(
                 Default::default(),
                 w!("STATIC"),
-                w!("Muelle edge test"),
+                w!("Timphop edge test"),
                 WS_POPUP,
                 0,
                 0,

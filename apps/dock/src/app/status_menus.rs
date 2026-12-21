@@ -95,7 +95,7 @@ fn open(kind: StatusMenu) {
         StatusMenu::Power => "ms-settings:powersleep",
     };
     if let Err(error) = shell_work::dispatch(ShellAction::Open { id: page.into() }) {
-        eprintln!("muelle: operación no iniciada: {error:#}");
+        eprintln!("timphop: operación no iniciada: {error:#}");
     }
 }
 

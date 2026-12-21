@@ -43,14 +43,14 @@ pub(super) fn load_config() -> Config {
             {
                 Ok(saved) => saved,
                 Err(error) => {
-                    eprintln!("muelle: {error}");
+                    eprintln!("timphop: {error}");
                     config
                 }
             }
         }
         Err(error) => {
             // Do not overwrite it; the user may want to repair the file.
-            eprintln!("muelle: {error}; se usan los valores por defecto");
+            eprintln!("timphop: {error}; se usan los valores por defecto");
             Config::default()
         }
     }
@@ -92,7 +92,7 @@ pub(super) fn roster_from(config: &Config) -> Roster {
 
 pub(super) fn save_settings(roster: &Roster, config: &Config) {
     if let Err(error) = save_dock_config(&timphop_config::default_path(), roster, config, false) {
-        eprintln!("muelle: {error}");
+        eprintln!("timphop: {error}");
     }
 }
 
@@ -143,7 +143,7 @@ pub(super) fn save_pinned_folders(config: &Config) {
         saved.pinned_folders.clone_from(&config.pinned_folders);
         Ok(saved)
     }) {
-        eprintln!("muelle: {error}");
+        eprintln!("timphop: {error}");
     }
 }
 
@@ -424,7 +424,7 @@ impl App {
                 self.config.menu_bar_auto_hide,
                 widgets,
             )
-            .inspect_err(|error| eprintln!("muelle: barra superior: {error:#}"))
+            .inspect_err(|error| eprintln!("timphop: barra superior: {error:#}"))
             .ok();
         }
         if let Some(bar) = &mut self.menubar {
@@ -459,7 +459,7 @@ impl App {
                     bar.set_accessories_enabled(&self.gfx, self.config.accessory_battery)
                 });
             if let Err(error) = applied {
-                eprintln!("muelle: barra superior: {error:#}");
+                eprintln!("timphop: barra superior: {error:#}");
             }
         }
         self.sync_menu_bar_displays();
@@ -488,7 +488,7 @@ impl App {
 
     /// Shows the name of the app in front, as the macOS menu bar does.
     pub(super) fn update_menu_bar_app(&mut self) -> Result<()> {
-        // One of Muelle's own menus holds the focus: the app in front, whose
+        // One of Timphop's own menus holds the focus: the app in front, whose
         // name stays up as on macOS, has not changed.
         if self.menubar.is_none() || self.menu_open {
             return Ok(());
@@ -590,7 +590,7 @@ mod dock_preferences_tests {
         for (auto_hide, smart_hide) in [(false, false), (true, false), (false, true), (true, true)]
         {
             let path = std::env::temp_dir().join(format!(
-                "muelle-hide-menu-{}-{auto_hide}-{smart_hide}.json",
+                "timphop-hide-menu-{}-{auto_hide}-{smart_hide}.json",
                 std::process::id()
             ));
             let config = Config {
@@ -686,7 +686,7 @@ mod dock_preferences_tests {
             }
         }
         let file = Fixture(env::temp_dir().join(format!(
-            "muelle-fixed-shortcuts-{}.json",
+            "timphop-fixed-shortcuts-{}.json",
             std::process::id()
         )));
         let initial = Config {

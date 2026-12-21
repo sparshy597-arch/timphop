@@ -1332,7 +1332,7 @@ fn scrollbar_thumb_height(viewport_height: f32, content_height: f32, min_height:
 }
 
 fn create_window() -> Result<HWND> {
-    let class = w!("MuelleFolderStackView");
+    let class = w!("TimphopFolderStackView");
     // SAFETY: Registers a lightweight popup class and creates an owned HWND.
     unsafe {
         let instance = GetModuleHandleW(None)?;
@@ -1512,7 +1512,7 @@ mod tests {
             })?
         };
         let gfx = Gfx::new()?;
-        let folder = std::env::temp_dir().join(format!("muelle-stack-{}", std::process::id()));
+        let folder = std::env::temp_dir().join(format!("timphop-stack-{}", std::process::id()));
         std::fs::create_dir_all(&folder)?;
         for name in ["a.txt", "b.txt", "c.txt"] {
             std::fs::write(folder.join(name), b"stack")?;

@@ -382,11 +382,11 @@ mod tests {
     -> windows::core::Result<()> {
         for (class, procedure) in [
             (
-                w!("MuellePrimaryActivationProbe"),
+                w!("TimphopPrimaryActivationProbe"),
                 bar_proc as unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT,
             ),
             (
-                w!("MuelleMirrorActivationProbe"),
+                w!("TimphopMirrorActivationProbe"),
                 mirror_proc as unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT,
             ),
         ] {

@@ -1,9 +1,9 @@
-"""Draws the Muelle icon: a glass lotus on a purple-to-orange squircle.
+"""Draws the Timphop icon: a glass lotus on a purple-to-orange squircle.
 
 Everything is vector-defined, edges get analytic anti-aliasing, and the
 result is rendered at 2x and downsampled, so edges are crisp and the area outside the squircle is fully transparent (no halo).
 
-Writes assets/brand/muelle-1024.png and assets/brand/muelle.ico, and copies the
+Writes assets/brand/timphop-1024.png and assets/brand/timphop.ico, and copies the
 .ico to the Settings app. Run scripts/icon_preview.py afterwards.
 
 Usage: python scripts/make_icon.py
@@ -253,11 +253,11 @@ def main() -> None:
     medium = draw(stroke=13 / 1024, petal_boost=0.07)
     bold = draw(stroke=22 / 1024, petal_boost=0.14)
 
-    shrink(fine, 1024).save(BRAND / "muelle-1024.png", optimize=True)
+    shrink(fine, 1024).save(BRAND / "timphop-1024.png", optimize=True)
     frames = [shrink(variant(size, fine, medium, bold), size) for size in ICO_SIZES]
-    write_ico(BRAND / "muelle.ico", frames)
-    shutil.copyfile(BRAND / "muelle.ico", SETTINGS_ICON)
-    print(f"wrote muelle-1024.png, muelle.ico ({len(frames)} frames) and the Settings icon")
+    write_ico(BRAND / "timphop.ico", frames)
+    shutil.copyfile(BRAND / "timphop.ico", SETTINGS_ICON)
+    print(f"wrote timphop-1024.png, timphop.ico ({len(frames)} frames) and the Settings icon")
 
 
 if __name__ == "__main__":

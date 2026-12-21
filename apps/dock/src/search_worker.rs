@@ -1,4 +1,4 @@
-//! The search window runs in a process of its own (`muelle.exe
+//! The search window runs in a process of its own (`timphop.exe
 //! --search-worker`), which the dock starts while search is on. It exits by
 //! itself when the dock does.
 

@@ -25,7 +25,7 @@ fn registered_chrome_web_apps_keep_identity_when_the_shortcut_targets_chrome()
     }
     let _apartment = Apartment;
     let unique = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
-    let folder = env::temp_dir().join(format!("muelle-web-app-{}-{unique}", std::process::id()));
+    let folder = env::temp_dir().join(format!("timphop-web-app-{}-{unique}", std::process::id()));
     fs::create_dir(&folder)?;
     let folder = Folder(folder);
     // An existing path for the real shell property handler, never an executable

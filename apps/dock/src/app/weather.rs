@@ -433,7 +433,7 @@ impl App {
             let automatic = self.config.weather_location_mode == WeatherLocationMode::Auto;
             let target = self.input.0 as isize;
             let spawned = thread::Builder::new()
-                .name("muelle-weather".into())
+                .name("timphop-weather".into())
                 .spawn(move || {
                     power::set_thread_efficiency(true);
                     // Client, DNS, TLS, body validation and parsing all stay here.
@@ -445,7 +445,7 @@ impl App {
                         if slot.is_none() {
                             let cache = std::env::var_os("LOCALAPPDATA").map(|dir| {
                                 std::path::PathBuf::from(dir)
-                                    .join("Muelle")
+                                    .join("Timphop")
                                     .join("weather-providers.json")
                             });
                             *slot = Some(timphop_weather::Router::new(cache));

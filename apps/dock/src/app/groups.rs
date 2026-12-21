@@ -81,7 +81,7 @@ impl App {
                 .and_then(|visual| {
                     self.gfx
                         .icon_brush(&visual.icon, side.min(visual.icon.width))
-                        .inspect_err(|error| eprintln!("muelle: icono de `{app}`: {error:#}"))
+                        .inspect_err(|error| eprintln!("timphop: icono de `{app}`: {error:#}"))
                         .ok()
                 })
                 .or_else(|| self.placeholder.clone());
@@ -143,7 +143,7 @@ impl App {
             .or_else(|| self.placeholder.clone());
         self.ghost = brush.and_then(|brush| {
             DragGhost::show(&self.gfx, &brush, side, point)
-                .inspect_err(|error| eprintln!("muelle: icono arrastrado: {error:#}"))
+                .inspect_err(|error| eprintln!("timphop: icono arrastrado: {error:#}"))
                 .ok()
         });
         self.press = None;

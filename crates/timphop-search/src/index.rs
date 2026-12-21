@@ -19,8 +19,8 @@ use crate::strings::{PAGES, Strings};
 /// Upper bound on indexed files and folders, which keeps typing responsive.
 const MAX_FILES: usize = 200_000;
 const MAX_DEPTH: usize = 12;
-/// Opens the search page of Muelle's settings rather than a file or address.
-pub const OWN_SETTINGS: &str = "muelle:search-settings";
+/// Opens the search page of Timphop's settings rather than a file or address.
+pub const OWN_SETTINGS: &str = "timphop:search-settings";
 
 /// Windows settings pages, plus the search window's own settings.
 pub fn settings(strings: &Strings) -> Vec<Entry> {

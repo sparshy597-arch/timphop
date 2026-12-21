@@ -70,7 +70,7 @@ pub fn graphics_error(error: &anyhow::Error) {
         }
     } else {
         timphop_shell::log::line(
-            "fallo gráfico repetido antes de 60 s; se detiene Muelle y se devuelve la barra de Windows",
+            "fallo gráfico repetido antes de 60 s; se detiene Timphop y se devuelve la barra de Windows",
         );
     }
     // SAFETY: Drawing and UI dispatch run on the dock's UI thread. Wake its

@@ -9,7 +9,7 @@
 pub const MAX_RECENT: usize = 3;
 
 /// Ids of groups start with this, so they never collide with an app's.
-pub const GROUP_PREFIX: &str = "muelle:group:";
+pub const GROUP_PREFIX: &str = "timphop:group:";
 
 #[must_use]
 pub fn is_group_id(id: &str) -> bool {
@@ -19,7 +19,7 @@ pub fn is_group_id(id: &str) -> bool {
 /// Ids of separators start with this. A separator stands in the pinned
 /// list like an app, so it is reordered and removed like one, but it is no
 /// app: it is never running, never in a group and never recent.
-pub const SEPARATOR_PREFIX: &str = "muelle:separator:";
+pub const SEPARATOR_PREFIX: &str = "timphop:separator:";
 
 #[must_use]
 pub fn is_separator_id(id: &str) -> bool {
@@ -527,7 +527,7 @@ mod tests {
             1
         );
 
-        let group = "muelle:group:browser";
+        let group = "timphop:group:browser";
         let mut grouped = Roster::new(vec![group.into()], vec![]).with_groups(vec![Group {
             id: group.into(),
             apps: vec!["chrome".into(), "editor".into()],
@@ -548,27 +548,27 @@ mod tests {
     fn separators_stand_among_pinned_apps_but_are_no_apps() {
         let mut roster = roster();
         let separator = roster.add_separator_after("explorer");
-        assert_eq!(separator.as_deref(), Some("muelle:separator:1"));
+        assert_eq!(separator.as_deref(), Some("timphop:separator:1"));
         assert_eq!(
             roster.pinned(),
-            ["explorer", "muelle:separator:1", "browser"]
+            ["explorer", "timphop:separator:1", "browser"]
         );
         assert_eq!(roster.pinned_apps(), ["explorer", "browser"]);
-        assert!(roster.is_pinned("muelle:separator:1"));
-        assert!(ids(&roster).contains(&"muelle:separator:1".to_owned()));
+        assert!(roster.is_pinned("timphop:separator:1"));
+        assert!(ids(&roster).contains(&"timphop:separator:1".to_owned()));
         // Never two in a row, never after a separator, never after an
         // app that is not pinned.
         assert!(!roster.can_add_separator_after("explorer"));
-        assert_eq!(roster.add_separator_after("muelle:separator:1"), None);
+        assert_eq!(roster.add_separator_after("timphop:separator:1"), None);
         assert_eq!(roster.add_separator_after("not-pinned"), None);
         assert_eq!(
             roster.add_separator_after("browser").as_deref(),
-            Some("muelle:separator:2")
+            Some("timphop:separator:2")
         );
-        roster.unpin("muelle:separator:1");
+        roster.unpin("timphop:separator:1");
         assert_eq!(
             roster.pinned(),
-            ["explorer", "browser", "muelle:separator:2"]
+            ["explorer", "browser", "timphop:separator:2"]
         );
     }
 
@@ -582,9 +582,9 @@ mod tests {
         assert_eq!(roster.pinned(), ["explorer", separator.as_str(), "browser"]);
         assert_eq!(roster.group_with(&separator, "browser"), None);
         assert_eq!(roster.group_with("browser", &separator), None);
-        let restored = Roster::new(vec!["muelle:group:1".into(), separator.clone()], Vec::new())
+        let restored = Roster::new(vec!["timphop:group:1".into(), separator.clone()], Vec::new())
             .with_groups(vec![Group {
-                id: "muelle:group:1".into(),
+                id: "timphop:group:1".into(),
                 apps: vec![separator.clone(), "a".into()],
             }]);
         assert!(restored.groups().is_empty());
@@ -596,9 +596,9 @@ mod tests {
         let mut roster = Roster::new(
             vec![
                 "a".into(),
-                "muelle:separator:1".into(),
+                "timphop:separator:1".into(),
                 "b".into(),
-                "muelle:separator:2".into(),
+                "timphop:separator:2".into(),
                 "c".into(),
             ],
             Vec::new(),
@@ -606,17 +606,17 @@ mod tests {
         // A drag passing by keeps both until it is released.
         roster.pin_before("b", None);
         assert_eq!(roster.pinned().len(), 5);
-        roster.pin_before("b", Some("muelle:separator:2"));
+        roster.pin_before("b", Some("timphop:separator:2"));
         roster.unpin("b");
-        assert_eq!(roster.pinned(), ["a", "muelle:separator:1", "c"]);
+        assert_eq!(roster.pinned(), ["a", "timphop:separator:1", "c"]);
         // A separator added after a grouped app goes after its group.
         let mut grouped = Roster::new(vec!["a".into(), "c".into()], Vec::new());
         let group = grouped.group_with("c", "a").unwrap_or_default();
         assert_eq!(
             grouped.add_separator_after("c").as_deref(),
-            Some("muelle:separator:1")
+            Some("timphop:separator:1")
         );
-        assert_eq!(grouped.pinned(), [group.as_str(), "muelle:separator:1"]);
+        assert_eq!(grouped.pinned(), [group.as_str(), "timphop:separator:1"]);
     }
 
     fn ids(roster: &Roster) -> Vec<String> {
@@ -960,40 +960,40 @@ mod tests {
     fn with_groups_should_mend_what_a_hand_edited_file_breaks() {
         let pinned = vec![
             "a".to_owned(),
-            "muelle:group:1".to_owned(),
-            "muelle:group:9".to_owned(),
-            "muelle:group:2".to_owned(),
+            "timphop:group:1".to_owned(),
+            "timphop:group:9".to_owned(),
+            "timphop:group:2".to_owned(),
         ];
         let roster = Roster::new(pinned, vec!["x".into()]).with_groups(vec![
             // `a` is pinned already; `x` was recent.
             Group {
-                id: "muelle:group:1".into(),
+                id: "timphop:group:1".into(),
                 apps: vec!["a".into(), "x".into(), "y".into(), "y".into()],
             },
             // Not in the pinned list: its app comes back to the dock.
             Group {
-                id: "muelle:group:5".into(),
+                id: "timphop:group:5".into(),
                 apps: vec!["z".into()],
             },
             // One app only: the app takes its place.
             Group {
-                id: "muelle:group:2".into(),
+                id: "timphop:group:2".into(),
                 apps: vec!["w".into()],
             },
         ]);
-        assert_eq!(roster.pinned(), ["a", "muelle:group:1", "w", "z"]);
-        assert_eq!(members(&roster, "muelle:group:1"), ["x", "y"]);
+        assert_eq!(roster.pinned(), ["a", "timphop:group:1", "w", "z"]);
+        assert_eq!(members(&roster, "timphop:group:1"), ["x", "y"]);
         assert!(roster.recent().is_empty());
     }
 
     #[test]
     fn loading_a_collapsed_group_must_not_also_show_its_app_in_recent() {
         let roster = Roster::new(
-            vec!["muelle:group:1".into()],
+            vec!["timphop:group:1".into()],
             vec!["a".into(), "other".into()],
         )
         .with_groups(vec![Group {
-            id: "muelle:group:1".into(),
+            id: "timphop:group:1".into(),
             apps: vec!["a".into()],
         }]);
         assert_eq!(roster.pinned(), ["a"]);
@@ -1004,7 +1004,7 @@ mod tests {
     fn recovering_an_orphaned_group_must_not_duplicate_its_apps_in_recent() {
         let roster =
             Roster::new(Vec::new(), vec!["a".into(), "b".into()]).with_groups(vec![Group {
-                id: "muelle:group:1".into(),
+                id: "timphop:group:1".into(),
                 apps: vec!["a".into(), "b".into()],
             }]);
         assert_eq!(roster.pinned(), ["a", "b"]);

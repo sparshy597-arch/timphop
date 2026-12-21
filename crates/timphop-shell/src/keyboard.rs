@@ -1,5 +1,5 @@
 //! Installed keyboard layouts and a nonblocking change request to the window
-//! the user was typing in before opening Muelle's menu.
+//! the user was typing in before opening Timphop's menu.
 
 use std::sync::atomic::{AtomicIsize, Ordering};
 
@@ -32,10 +32,10 @@ pub struct Layout {
     pub name: String,
 }
 
-/// The last window in front that was not the taskbar or Muelle itself.
+/// The last window in front that was not the taskbar or Timphop itself.
 static LAST_TYPING: AtomicIsize = AtomicIsize::new(0);
 
-/// Taskbar and Muelle windows take the foreground for a click but are not
+/// Taskbar and Timphop windows take the foreground for a click but are not
 /// where the user types; their IME is usually off. Reading them would flip
 /// the indicator to "A" on every click, so they stand for the last window
 /// the user typed in, while it still exists.
@@ -73,7 +73,7 @@ fn is_shell_window(window: HWND) -> bool {
     }
 }
 
-/// Keys go only to `window`. If the taskbar or Muelle took the foreground
+/// Keys go only to `window`. If the taskbar or Timphop took the foreground
 /// for the click that chose the mode, `window` gets it back first; any
 /// other window in front means the user moved on, and nothing is sent.
 fn bring_back(window: isize) -> Result<()> {
@@ -132,7 +132,7 @@ impl Context {
         }
     }
 
-    /// Does not activate a layout in Muelle's thread or synthesize keyboard
+    /// Does not activate a layout in Timphop's thread or synthesize keyboard
     /// shortcuts. The receiving application remains in control of its input.
     pub fn request(self, layout: isize) -> Result<()> {
         let window = HWND(self.window as *mut _);
@@ -679,7 +679,7 @@ mod tests {
             let window = CreateWindowExW(
                 Default::default(),
                 w!("STATIC"),
-                w!("Muelle keyboard test"),
+                w!("Timphop keyboard test"),
                 WS_POPUP,
                 0,
                 0,

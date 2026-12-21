@@ -108,7 +108,7 @@ impl MenuBar {
             let hwnd = CreateWindowExW(
                 WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
                 class,
-                w!("Muelle"),
+                w!("Timphop"),
                 WS_POPUP,
                 0,
                 0,
@@ -828,7 +828,7 @@ impl MenuBar {
             ACCESSORIES_CHANGED,
             self.visible && (!self.auto_hide || self.revealed),
         )
-        .inspect_err(|error| eprintln!("muelle: accesorios: {error:#}"))
+        .inspect_err(|error| eprintln!("timphop: accesorios: {error:#}"))
         .ok();
         self.refresh(gfx)
     }

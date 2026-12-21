@@ -1,4 +1,4 @@
-//! Persistent Muelle configuration stored in `%APPDATA%\Muelle\config.json`.
+//! Persistent Timphop configuration stored in `%APPDATA%\Timphop\config.json`.
 
 use std::{
     env,
@@ -53,7 +53,7 @@ pub struct Config {
     pub groups: Vec<DockGroup>,
     pub recent: Vec<String>,
     /// The apps pinned to the Windows taskbar when the dock last looked, to
-    /// bring pins and unpins made there (even while Muelle was closed) to the
+    /// bring pins and unpins made there (even while Timphop was closed) to the
     /// dock. `None` until it first looks.
     pub taskbar_pins: Option<Vec<String>>,
     #[serde(alias = "auto_hide")]
@@ -171,7 +171,7 @@ pub struct Config {
     pub menu_bar_circle_menu: bool,
     /// What the icon before the app's name looks like.
     pub menu_bar_icon: MenuBarIcon,
-    /// Muelle's copy of the user's picture, for `MenuBarIcon::Custom`.
+    /// Timphop's copy of the user's picture, for `MenuBarIcon::Custom`.
     pub menu_bar_icon_file: Option<String>,
     /// The menu bar on every display, as macOS draws it, not only on the
     /// primary one. On by default; the other displays show the same bar,
@@ -250,7 +250,7 @@ pub struct Config {
     /// pause. Off by default: a reminder is only welcome when asked for.
     pub mascot_break_reminder: bool,
     /// Settings asks GitHub Releases for a newer version when it opens. The
-    /// only network access in Muelle, so it can be turned off.
+    /// only network access in Timphop, so it can be turned off.
     pub check_updates: bool,
     /// With `check_updates`: once a day, while the user is away from the
     /// computer, new versions are downloaded and installed without asking.
@@ -1017,10 +1017,10 @@ impl Default for Config {
     }
 }
 
-/// Moves the settings folder from before the app was renamed to Muelle.
+/// Moves the settings folder from before the app was renamed to Timphop.
 pub fn migrate_legacy_folder() {
     let roaming = PathBuf::from(env::var_os("APPDATA").unwrap_or_default());
-    let (old, new) = (roaming.join("WinDock"), roaming.join("Muelle"));
+    let (old, new) = (roaming.join("WinDock"), roaming.join("Timphop"));
     if old.is_dir() && !new.exists() {
         let _ = fs::rename(old, new);
     }
@@ -1029,7 +1029,7 @@ pub fn migrate_legacy_folder() {
 #[must_use]
 pub fn default_path() -> PathBuf {
     PathBuf::from(env::var_os("APPDATA").unwrap_or_default())
-        .join("Muelle")
+        .join("Timphop")
         .join("config.json")
 }
 
@@ -1464,7 +1464,7 @@ mod tests {
     }
 
     fn scratch(name: &str) -> PathBuf {
-        let folder = env::temp_dir().join(format!("muelle-test-{}-{name}", std::process::id()));
+        let folder = env::temp_dir().join(format!("timphop-test-{}-{name}", std::process::id()));
         let _ = fs::remove_dir_all(&folder);
         folder.join("config.json")
     }
@@ -1567,7 +1567,7 @@ mod tests {
     fn settings_patch_keeps_the_dock_groups() -> Result<(), ConfigError> {
         let path = scratch("settings-patch-groups");
         let group = DockGroup {
-            id: "muelle:group:1".into(),
+            id: "timphop:group:1".into(),
             apps: vec!["a".into(), "b".into()],
         };
         save(
@@ -1732,14 +1732,14 @@ mod tests {
         save(&path, &Config::default()).ok();
         fs::write(
             &path,
-            r#"{"pinned":["a","muelle:group:1"],"groups":[{"id":"muelle:group:1","apps":["b","c"]}]}"#,
+            r#"{"pinned":["a","timphop:group:1"],"groups":[{"id":"timphop:group:1","apps":["b","c"]}]}"#,
         )
         .ok();
         let config = load(&path).ok().flatten().unwrap_or_default();
         assert_eq!(
             config.groups,
             [DockGroup {
-                id: "muelle:group:1".into(),
+                id: "timphop:group:1".into(),
                 apps: vec!["b".into(), "c".into()],
             }]
         );
@@ -2251,7 +2251,7 @@ mod dock_apps_tests {
     #[test]
     fn pinned_folders_sanitize_dedup_and_survive_settings_patch() -> Result<(), ConfigError> {
         let dir = std::env::temp_dir().join(format!(
-            "muelle-pinned-folders-{}-{}",
+            "timphop-pinned-folders-{}-{}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -2323,7 +2323,7 @@ mod dock_apps_tests {
     fn dock_position_by_display_resolves_sanitizes_and_updates_via_settings()
     -> Result<(), ConfigError> {
         let dir = std::env::temp_dir().join(format!(
-            "muelle-display-pos-{}-{}",
+            "timphop-display-pos-{}-{}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)

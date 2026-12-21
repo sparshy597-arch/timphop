@@ -1,10 +1,10 @@
-//! Starting Muelle when the user signs in, with a logon scheduled task.
+//! Starting Timphop when the user signs in, with a logon scheduled task.
 //!
 //! Windows can defer Run entries and makes no guarantee about their order
 //! or delay. The task uses the interactive user's logon trigger. Registration
 //! uses the Task Scheduler COM API with a Run entry as fallback.
 //!
-//! Whether autostart is on is also written to `HKCU\Software\Muelle`,
+//! Whether autostart is on is also written to `HKCU\Software\Timphop`,
 //! because task registrations cannot be read quickly and the watchdog has
 //! to know it instantly while Windows shuts down.
 
@@ -46,7 +46,7 @@ use windows::{
 
 const RUN_VALUE: PCWSTR = w!("timphop");
 const RUN_KEY: PCWSTR = w!(r"Software\Microsoft\Windows\CurrentVersion\Run");
-const MUELLE_KEY: PCWSTR = w!(r"Software\timphop");
+const TIMPHOP_KEY: PCWSTR = w!(r"Software\timphop");
 const MARKER_VALUE: PCWSTR = w!("Autostart");
 
 /// Starts `exe` at every sign-in, or stops doing so (`None`).
@@ -88,7 +88,7 @@ fn set_locked(exe: Option<&str>, sid: &str) -> windows::core::Result<()> {
     Ok(())
 }
 
-/// `true` if Muelle is set to start when the user signs in. Reads only the
+/// `true` if Timphop is set to start when the user signs in. Reads only the
 /// registry, so it is instant and works while Windows shuts down.
 #[must_use]
 pub fn is_enabled() -> bool {
@@ -306,7 +306,7 @@ struct ConfigurationLock(Owned<HANDLE>);
 
 impl ConfigurationLock {
     fn acquire(sid: &str) -> windows::core::Result<Self> {
-        let name = HSTRING::from(format!("Global\\Muelle.Autostart.{sid}"));
+        let name = HSTRING::from(format!("Global\\Timphop.Autostart.{sid}"));
         // SAFETY: The handle is owned here. Only the successful wait gives
         // ownership of the mutex, which Drop releases on this same thread.
         unsafe {
@@ -357,12 +357,12 @@ fn run_approved() -> bool {
 }
 
 fn task_name(sid: &str) -> BSTR {
-    BSTR::from(format!("Muelle ({sid})"))
+    BSTR::from(format!("Timphop ({sid})"))
 }
 
 fn legacy_task_name() -> BSTR {
     BSTR::from(format!(
-        "Muelle ({})",
+        "Timphop ({})",
         env::var("USERNAME").unwrap_or_default()
     ))
 }
@@ -510,7 +510,7 @@ fn marker() -> bool {
     let status = unsafe {
         RegGetValueW(
             HKEY_CURRENT_USER,
-            MUELLE_KEY,
+            TIMPHOP_KEY,
             MARKER_VALUE,
             RRF_RT_REG_DWORD,
             None,
@@ -528,7 +528,7 @@ fn set_marker(on: bool) -> windows::core::Result<()> {
     unsafe {
         RegCreateKeyExW(
             HKEY_CURRENT_USER,
-            MUELLE_KEY,
+            TIMPHOP_KEY,
             None,
             None,
             REG_OPTION_NON_VOLATILE,
@@ -544,7 +544,7 @@ fn set_marker(on: bool) -> windows::core::Result<()> {
     }
 }
 
-/// The command under `Run`, if Muelle has one there.
+/// The command under `Run`, if Timphop has one there.
 fn run_value() -> Option<String> {
     let mut buffer = [0u16; 1024];
     let mut size = size_of_val(&buffer) as u32;
@@ -614,8 +614,8 @@ mod tests {
 
     #[test]
     fn task_xml_should_escape_the_path_and_keep_normal_priority() {
-        let xml = task_xml(r"PC\Ana", r"C:\Apps & Tools\muelle.exe");
-        assert!(xml.contains(r"<Command>C:\Apps &amp; Tools\muelle.exe</Command>"));
+        let xml = task_xml(r"PC\Ana", r"C:\Apps & Tools\timphop.exe");
+        assert!(xml.contains(r"<Command>C:\Apps &amp; Tools\timphop.exe</Command>"));
         assert!(xml.contains(r"<UserId>PC\Ana</UserId>"));
         assert!(xml.contains("<Priority>4</Priority>"));
         assert!(xml.contains("<LogonTrigger>"));
@@ -661,7 +661,7 @@ mod tests {
         let sid = user_sid()?;
         let exe = env::current_exe()?.to_string_lossy().into_owned();
         let name = BSTR::from(format!(
-            "Muelle autostart test {} {}",
+            "Timphop autostart test {} {}",
             std::process::id(),
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
@@ -740,7 +740,7 @@ mod tests {
                 unsafe {
                     task.SetEnabled(true.into())?;
                 }
-                upgrade_task(folder, &name, r"C:\Other\muelle.exe", &sid)?;
+                upgrade_task(folder, &name, r"C:\Other\timphop.exe", &sid)?;
                 assert_eq!(
                     restart_count()?,
                     0,

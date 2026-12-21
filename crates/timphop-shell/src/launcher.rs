@@ -116,7 +116,7 @@ fn shell_execute_from(
     arguments: Option<&str>,
     owner: HWND,
 ) -> Result<(), LaunchError> {
-    // Launches normally run in Muelle's shell worker/helper. Dismiss a shell
+    // Launches normally run in Timphop's shell worker/helper. Dismiss a shell
     // panel before asking the new process for focus, just as a taskbar click does.
     if let Some(panel) = flyouts::foreground() {
         let _ = flyouts::dismiss(panel);
@@ -175,9 +175,9 @@ fn shell_execute_from(
     })
 }
 
-/// The folder a program starts in when Muelle opens it: its own, as the
+/// The folder a program starts in when Timphop opens it: its own, as the
 /// "Start in" of the shortcuts the Windows taskbar opens. Without it, the
-/// program inherits Muelle's working folder, which can be Muelle's install
+/// program inherits Timphop's working folder, which can be Timphop's install
 /// folder, and some programs look for their files relative to where they
 /// start. `None` for anything but a program (`.exe`) in an existing folder:
 /// folders, documents, shortcuts and Store apps choose their own.
@@ -465,7 +465,7 @@ fn hidden_icons_timings(animations: bool) -> (Duration, Duration) {
 /// opens on Enter's key-down, the flyout then puts the focus on its first
 /// icon, and Enter's key-up started that app (issue #52). Space opens it on
 /// its key-up, once the key is over. The taskbar itself
-/// stays invisible while Muelle runs; only its flyout shows.
+/// stays invisible while Timphop runs; only its flyout shows.
 ///
 /// Windows opens the flyout at the bottom of the screen, above where the
 /// taskbar would be, so it is then moved under the arrow that opened it:
@@ -584,7 +584,7 @@ pub fn toggle_hidden_icons(anchor: (i32, i32)) {
     });
 }
 
-/// The hidden-icons flyout Muelle opened, and the arrow it hangs under.
+/// The hidden-icons flyout Timphop opened, and the arrow it hangs under.
 static HELD_FLYOUT: AtomicIsize = AtomicIsize::new(0);
 static HELD_ANCHOR: AtomicI64 = AtomicI64::new(0);
 
@@ -829,7 +829,7 @@ fn veil_closing(flyout: HWND) {
 /// From Win+B until the hidden-icons flyout has had time to open.
 static OPENING_HIDDEN_ICONS: AtomicBool = AtomicBool::new(false);
 
-/// Whether the taskbar has the focus because Muelle is opening its
+/// Whether the taskbar has the focus because Timphop is opening its
 /// hidden-icons flyout (see `toggle_hidden_icons`).
 #[must_use]
 pub fn opening_hidden_icons() -> bool {
@@ -892,7 +892,7 @@ fn is_overflow(window: HWND) -> bool {
 static VEILED: AtomicIsize = AtomicIsize::new(0);
 static VEILED_STYLE: AtomicIsize = AtomicIsize::new(0);
 
-/// Makes `flyout` invisible, as Muelle makes the taskbar (see `taskbar`).
+/// Makes `flyout` invisible, as Timphop makes the taskbar (see `taskbar`).
 /// Once per opening, from whichever thread sees it first.
 fn veil(flyout: HWND) {
     if VEILED
@@ -1085,7 +1085,7 @@ pub fn activate(windows: &[isize]) {
         // A panel may lock activation during its close animation. Wait only on
         // this short-lived worker; the UI and the restore flight keep running.
         if let Err(error) = std::thread::Builder::new()
-            .name("muelle-dismiss-panel".into())
+            .name("timphop-dismiss-panel".into())
             .spawn(move || {
                 let _ = flyouts::dismiss(HWND(panel as *mut _));
                 // Restoration still works if Windows refuses dismissal/focus.
@@ -1240,7 +1240,7 @@ mod tests {
         assert!(
             start_folder(
                 &folder
-                    .join("muelle-missing-folder")
+                    .join("timphop-missing-folder")
                     .join("app.exe")
                     .to_string_lossy()
             )
@@ -1348,7 +1348,7 @@ mod tests {
                     CreateWindowExW(
                         WS_EX_TOOLWINDOW,
                         w!("STATIC"),
-                        &HSTRING::from(format!("Muelle stacking test {index}")),
+                        &HSTRING::from(format!("Timphop stacking test {index}")),
                         WS_OVERLAPPEDWINDOW,
                         x,
                         40,

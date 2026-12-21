@@ -70,7 +70,7 @@ fn process_receives_the_original_arguments_with_no_shell_interpreter()
             "--",
         ])
         .raw_arg(parameters)
-        .env("MUELLE_ARGV_TEST_EXPECTED", serde_json::to_string(PATHS)?)
+        .env("TIMPHOP_ARGV_TEST_EXPECTED", serde_json::to_string(PATHS)?)
         .creation_flags(0x0800_0000) // No console window for the test-owned child.
         .output()?;
     assert!(
@@ -85,7 +85,7 @@ fn process_receives_the_original_arguments_with_no_shell_interpreter()
 #[test]
 #[ignore = "Internal argv capture fixture, launched only by the parent test"]
 fn argv_child() -> Result<(), Box<dyn std::error::Error>> {
-    let Ok(expected) = std::env::var("MUELLE_ARGV_TEST_EXPECTED") else {
+    let Ok(expected) = std::env::var("TIMPHOP_ARGV_TEST_EXPECTED") else {
         return Ok(());
     };
     let expected: Vec<String> = serde_json::from_str(&expected)?;

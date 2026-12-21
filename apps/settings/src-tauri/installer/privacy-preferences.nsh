@@ -1,11 +1,11 @@
-!ifndef MUELLE_PRIVACY_PREFERENCES_INCLUDED
-!define MUELLE_PRIVACY_PREFERENCES_INCLUDED
+!ifndef TIMPHOP_PRIVACY_PREFERENCES_INCLUDED
+!define TIMPHOP_PRIVACY_PREFERENCES_INCLUDED
 
-Var MuellePrivacyOffline
+Var TimphopPrivacyOffline
 
 ; Stack argument: the config directory. CREATE_NEW preserves any existing
 ; configuration, including one written after the installer page was shown.
-Function MuelleApplyPrivacyPreferences
+Function TimphopApplyPrivacyPreferences
   Exch $0
   Push $1
   Push $2

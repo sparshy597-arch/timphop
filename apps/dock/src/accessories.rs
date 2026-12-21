@@ -155,7 +155,7 @@ impl Monitor {
         });
         let background = shared.clone();
         thread::Builder::new()
-            .name("muelle-accessories".into())
+            .name("timphop-accessories".into())
             .spawn(move || {
                 if background.alive.load(Ordering::Acquire)
                     && let Err(error) = read_worker(&background)

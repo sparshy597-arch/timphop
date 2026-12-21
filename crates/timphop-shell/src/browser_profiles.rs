@@ -39,7 +39,7 @@ use windows::{
     core::{HSTRING, Interface},
 };
 
-const PREFIX: &str = "muelle:browser-profile:";
+const PREFIX: &str = "timphop:browser-profile:";
 const MAX_METADATA: usize = 128;
 const MAX_TEXT: usize = 32_768;
 
@@ -263,7 +263,7 @@ impl Profile {
     }
 }
 
-/// Profile shortcuts imported or dropped into Muelle use exactly the same id
+/// Profile shortcuts imported or dropped into Timphop use exactly the same id
 /// as running windows; two profiles never overwrite one another's launch args.
 pub(crate) fn shortcut_id(
     link: &Path,

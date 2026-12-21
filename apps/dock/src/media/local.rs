@@ -44,7 +44,7 @@ use windows::{
 
 use super::{Control, RepeatMode, SeekRange, Timeline, Track};
 
-/// Dedicated synthetic player ID for Muelle's built-in local music player.
+/// Dedicated synthetic player ID for Timphop's built-in local music player.
 /// External Windows SMTC sessions start at `1` and increment sequentially.
 pub const LOCAL_PLAYER_ID: u64 = u64::MAX;
 
@@ -86,7 +86,7 @@ impl From<PersistedRepeat> for RepeatMode {
 }
 
 /// Last selected/playing local track & progress remembered across restarts
-/// while "always show local music" is enabled: `%LOCALAPPDATA%\Muelle\local-music.json`.
+/// while "always show local music" is enabled: `%LOCALAPPDATA%\Timphop\local-music.json`.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 struct PersistedPlayback {
@@ -99,7 +99,7 @@ struct PersistedPlayback {
 
 impl PersistedPlayback {
     fn default_path() -> Option<PathBuf> {
-        Some(PathBuf::from(env::var_os("LOCALAPPDATA")?).join("Muelle\\local-music.json"))
+        Some(PathBuf::from(env::var_os("LOCALAPPDATA")?).join("Timphop\\local-music.json"))
     }
 
     fn load_from(path: &Path) -> Option<Self> {
@@ -715,8 +715,8 @@ impl LocalPlayer {
     ) -> Option<&MediaPlayer> {
         if self.player.is_none() {
             let player = MediaPlayer::new().ok()?;
-            // Keep Muelle's internal playback out of external SMTC session lists
-            // so Muelle never appears twice in the media switcher.
+            // Keep Timphop's internal playback out of external SMTC session lists
+            // so Timphop never appears twice in the media switcher.
             if let Ok(manager) = player.CommandManager() {
                 let _ = manager.SetIsEnabled(false);
             }
@@ -1705,7 +1705,7 @@ mod tests {
         use anyhow::Context;
 
         let state_file = env::temp_dir().join(format!(
-            "muelle-local-music-test-{}.json",
+            "timphop-local-music-test-{}.json",
             SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .map_or(0, |d| d.as_nanos())

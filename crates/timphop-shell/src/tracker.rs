@@ -642,7 +642,7 @@ fn is_shell_overlay_host(image: &str) -> bool {
     system && HOSTS.iter().any(|host| name.eq_ignore_ascii_case(host))
 }
 
-/// Muelle's full-screen launcher, which runs in a process of its own and keeps
+/// Timphop's full-screen launcher, which runs in a process of its own and keeps
 /// the dock and the bar on screen.
 pub fn is_launcher(hwnd: HWND) -> bool {
     let mut class = [0u16; 32];
@@ -971,7 +971,7 @@ fn resolve_app_id(hwnd: HWND) -> ResolvedApp {
 
         // Disposable helper instances of the dock itself (e.g. `--shell-worker`
         // running native Recycle Bin / file operation dialogs, issue #170) must
-        // not spawn a "Muelle" app icon in the Dock.
+        // not spawn a "Timphop" app icon in the Dock.
         if image
             .as_deref()
             .is_some_and(|path| is_own_executable(path, own_executable()))
@@ -1239,7 +1239,7 @@ mod tests {
                 }
             }
         }
-        let class = w!("MuelleFullscreenGeometryTest");
+        let class = w!("TimphopFullscreenGeometryTest");
         // Small virtual displays avoid Windows' maximum tracking-size limit
         // on test machines with smaller monitors or different DPI settings.
         const SCREEN: RECT = RECT {
@@ -1460,7 +1460,7 @@ mod tests {
             let window = Fixture(CreateWindowExW(
                 ex,
                 w!("STATIC"),
-                w!("Muelle browser ordering test"),
+                w!("Timphop browser ordering test"),
                 WS_POPUP,
                 x,
                 100,

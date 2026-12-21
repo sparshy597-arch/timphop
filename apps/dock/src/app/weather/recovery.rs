@@ -77,7 +77,7 @@ mod tests {
         }
         let unique = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
         let folder = std::env::temp_dir().join(format!(
-            "muelle-disable-weather-{}-{unique}",
+            "timphop-disable-weather-{}-{unique}",
             std::process::id()
         ));
         std::fs::create_dir(&folder)?;

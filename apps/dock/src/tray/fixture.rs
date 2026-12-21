@@ -52,7 +52,7 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) 
                     MENU_STATUS.store(1, Ordering::Release);
                 } else if let Ok(menu) = unsafe { CreatePopupMenu() } {
                     unsafe {
-                        let _ = AppendMenuW(menu, MF_STRING, 1, w!("Muelle test menu"));
+                        let _ = AppendMenuW(menu, MF_STRING, 1, w!("Timphop test menu"));
                         MENU_STATUS.store(2, Ordering::Release);
                         let _ = TrackPopupMenu(menu, TPM_RIGHTBUTTON, 200, 200, None, hwnd, None);
                         let _ = DestroyMenu(menu);
@@ -166,14 +166,14 @@ fn run_fixture(with_guid: bool) -> anyhow::Result<()> {
         let class = WNDCLASSW {
             hInstance: instance.into(),
             lpfnWndProc: Some(procedure),
-            lpszClassName: w!("MuelleTrayActionProbe"),
+            lpszClassName: w!("TimphopTrayActionProbe"),
             ..Default::default()
         };
         RegisterClassW(&class);
         let hwnd = CreateWindowExW(
             WINDOW_EX_STYLE::default(),
             class.lpszClassName,
-            w!("Muelle tray integration probe"),
+            w!("Timphop tray integration probe"),
             WS_OVERLAPPED,
             0,
             0,
@@ -205,7 +205,7 @@ fn run_fixture(with_guid: bool) -> anyhow::Result<()> {
         if !with_guid {
             data.guidItem = GUID::zeroed();
         }
-        let tip: Vec<_> = "Muelle temporary integration probe"
+        let tip: Vec<_> = "Timphop temporary integration probe"
             .encode_utf16()
             .collect();
         data.szTip[..tip.len()].copy_from_slice(&tip);
@@ -266,7 +266,7 @@ fn run_fixture(with_guid: bool) -> anyhow::Result<()> {
         .collect();
     fixture.key = Some(path.clone());
     set_visibility(&path, true)?;
-    if let Some(ready) = std::env::var_os("MUELLE_TRAY_MENU_OWNER") {
+    if let Some(ready) = std::env::var_os("TIMPHOP_TRAY_MENU_OWNER") {
         // A separate process, as with Discord, must acquire foreground rights
         // before opening its own menu. The original in-process fixture cannot
         // detect this failure: the invoker and callback share those rights.
@@ -314,7 +314,7 @@ fn run_fixture(with_guid: bool) -> anyhow::Result<()> {
         }),
         "icon did not follow Windows visibility being restored"
     );
-    // Removing a live icon must also remove its Muelle representation.
+    // Removing a live icon must also remove its Timphop representation.
     unsafe {
         let _ = Shell_NotifyIconW(NIM_DELETE, &fixture.data);
     }
@@ -335,7 +335,7 @@ fn run_fixture(with_guid: bool) -> anyhow::Result<()> {
 #[test]
 #[ignore = "helper process used only by native_cross_process_context_menu"]
 fn native_context_menu_owner_process() -> anyhow::Result<()> {
-    if std::env::var_os("MUELLE_TRAY_MENU_OWNER").is_some() {
+    if std::env::var_os("TIMPHOP_TRAY_MENU_OWNER").is_some() {
         run_fixture(true)?;
     }
     Ok(())
@@ -345,7 +345,7 @@ fn native_context_menu_owner_process() -> anyhow::Result<()> {
 #[ignore = "requires a real right-click on its own test window; creates a separate temporary tray app"]
 fn native_cross_process_context_menu() -> anyhow::Result<()> {
     use std::process::{Command, Stdio};
-    let ready = std::env::temp_dir().join(format!("muelle-tray-menu-{:?}.txt", GUID::new()?));
+    let ready = std::env::temp_dir().join(format!("timphop-tray-menu-{:?}.txt", GUID::new()?));
     struct Child {
         process: std::process::Child,
         ready: std::path::PathBuf,
@@ -381,7 +381,7 @@ fn native_cross_process_context_menu() -> anyhow::Result<()> {
                 "--nocapture",
                 "--test-threads=1",
             ])
-            .env("MUELLE_TRAY_MENU_OWNER", &ready)
+            .env("TIMPHOP_TRAY_MENU_OWNER", &ready)
             .stdout(Stdio::null())
             .spawn()?,
         ready,
@@ -415,14 +415,14 @@ fn native_cross_process_context_menu() -> anyhow::Result<()> {
         let class = WNDCLASSW {
             hInstance: instance.into(),
             lpfnWndProc: Some(procedure),
-            lpszClassName: w!("MuelleTrayMenuInvokerProbe"),
+            lpszClassName: w!("TimphopTrayMenuInvokerProbe"),
             ..Default::default()
         };
         RegisterClassW(&class);
         child.invoker = CreateWindowExW(
             WINDOW_EX_STYLE::default(),
             class.lpszClassName,
-            w!("Muelle tray menu regression test"),
+            w!("Timphop tray menu regression test"),
             WS_OVERLAPPEDWINDOW | WS_VISIBLE,
             40,
             40,
@@ -440,7 +440,7 @@ fn native_cross_process_context_menu() -> anyhow::Result<()> {
     }
     // Real input expires inherited foreground grants. Without it, a newly
     // spawned helper can open a menu even on the unfixed code, hiding #122.
-    println!("Right-click the blank client area of 'Muelle tray menu regression test'");
+    println!("Right-click the blank client area of 'Timphop tray menu regression test'");
     assert!(
         pump_for(Duration::from_secs(60), || MENU_CLICKED
             .load(Ordering::Acquire)),

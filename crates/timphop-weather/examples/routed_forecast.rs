@@ -5,7 +5,7 @@ use timphop_weather::{Coordinates, Router};
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let arguments: Vec<_> = std::env::args().skip(1).collect();
     let [latitude, longitude, zone] = arguments.as_slice() else {
-        return Err("usage: cargo run -p muelle-weather --example routed_forecast -- <latitude> <longitude> <IANA-zone>".into());
+        return Err("usage: cargo run -p timphop-weather --example routed_forecast -- <latitude> <longitude> <IANA-zone>".into());
     };
     let mut router = Router::new(None);
     let forecast = router.fetch(

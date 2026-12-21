@@ -48,7 +48,7 @@ fn cache_path() -> Option<PathBuf> {
     if cfg!(test) {
         return None;
     }
-    Some(PathBuf::from(env::var_os("LOCALAPPDATA")?).join("Muelle\\usage.json"))
+    Some(PathBuf::from(env::var_os("LOCALAPPDATA")?).join("Timphop\\usage.json"))
 }
 
 /// A reading whose main window has already reset says nothing any more.
@@ -149,7 +149,7 @@ impl Monitor {
             let alive = Arc::clone(&self.alive);
             let (hwnd, message) = (self.hwnd, self.changed_message);
             let spawned = thread::Builder::new()
-                .name("muelle-clients".into())
+                .name("timphop-clients".into())
                 .spawn(move || {
                     let fresh = active_clients();
                     let changed = {
@@ -370,7 +370,7 @@ mod cache_tests {
 
     #[test]
     fn the_last_reading_survives_a_restart_until_it_resets() {
-        let path = env::temp_dir().join(format!("muelle-usage-{}.json", std::process::id()));
+        let path = env::temp_dir().join(format!("timphop-usage-{}.json", std::process::id()));
         let mut snapshot = Snapshot::default();
         snapshot.providers[0] = reading(60);
         snapshot.providers[1] = reading(-1);

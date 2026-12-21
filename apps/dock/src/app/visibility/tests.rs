@@ -39,7 +39,7 @@ impl Fixture {
             CreateWindowExW(
                 WS_EX_NOACTIVATE | WS_EX_NOREDIRECTIONBITMAP | WS_EX_TOOLWINDOW,
                 w!("STATIC"),
-                w!("Muelle hiding regression"),
+                w!("Timphop hiding regression"),
                 WS_POPUP,
                 -32000,
                 -32000,
@@ -225,7 +225,7 @@ fn native_dock_leave_cannot_leave_an_idle_capture_blocking_sibling_windows() -> 
     app.on_mouse_leave()?;
     assert!(unsafe { GetCapture() }.is_invalid());
 
-    // Never take capture away from another Muelle popup or slider.
+    // Never take capture away from another Timphop popup or slider.
     unsafe { SetCapture(app.visual) };
     app.on_mouse_leave()?;
     assert_eq!(unsafe { GetCapture() }, app.visual);

@@ -1,5 +1,5 @@
 //! "Copy diagnostics": what a bug report needs to reproduce a problem, the
-//! Muelle version, Windows build, displays and settings, without the user's
+//! Timphop version, Windows build, displays and settings, without the user's
 //! location or name. Nothing leaves the computer: the text goes to the
 //! clipboard, and the user decides where to paste it.
 
@@ -142,7 +142,7 @@ fn config_json(redactor: &Redactor) -> String {
 pub(crate) fn report(version: &str) -> String {
     let redactor = Redactor::from_environment();
     format!(
-        "**Muelle:** {version}\n**Windows:** {windows}\n**Displays:**\n{displays}\n\
+        "**Timphop:** {version}\n**Windows:** {windows}\n**Displays:**\n{displays}\n\
          <details><summary>config.json (location and user name removed)</summary>\n\n\
          ```json\n{config}\n```\n\n</details>\n",
         windows = timphop_shell::system::windows_version(),
@@ -293,7 +293,7 @@ mod tests {
 
     #[test]
     fn a_pasted_report_imports_its_settings_without_the_removed_values() -> Result<(), String> {
-        let report = "**Muelle:** 0.1.38\n<details><summary>config.json</summary>\n\n```json\n\
+        let report = "**Timphop:** 0.1.38\n<details><summary>config.json</summary>\n\n```json\n\
             {\"iconSize\": 64, \"weatherLocation\": \"<removed>\", \
              \"menuBarMusicFolder\": \"%USERPROFILE%\\\\Music\"}\n```\n\n</details>\n";
         let settings = settings_from(report, Some(r"C:\Users\Ana"))?;

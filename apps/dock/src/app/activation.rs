@@ -608,7 +608,7 @@ impl App {
             self.sync_weather();
         }
         if let Err(error) = self.start_following() {
-            eprintln!("muelle: Alt+Tab: {error:#}");
+            eprintln!("timphop: Alt+Tab: {error:#}");
         }
         Ok(())
     }
@@ -1139,7 +1139,7 @@ mod external_launch_tests {
         };
         let profile_id = |exe: &str, dir: &str| {
             format!(
-                "muelle:browser-profile:{}/{}/{}/",
+                "timphop:browser-profile:{}/{}/{}/",
                 hex(exe),
                 hex("Chrome"),
                 hex(dir)

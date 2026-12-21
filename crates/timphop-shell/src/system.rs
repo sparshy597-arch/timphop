@@ -150,7 +150,7 @@ fn wait_for_shell_ready_with(
 }
 
 /// Waits for `explorer.exe` to finish initializing the desktop shell before
-/// Muelle allocates graphics resources, spawns workers or touches `Shell_TrayWnd`
+/// Timphop allocates graphics resources, spawns workers or touches `Shell_TrayWnd`
 /// (issue #189).
 ///
 /// Uses the kernel `Local\ShellReadyEvent` (`0%` CPU while waiting at logon)
@@ -453,7 +453,7 @@ pub fn is_windows_11() -> bool {
 
 /// The system icon font: Segoe Fluent Icons on Windows 11, Segoe MDL2
 /// Assets on Windows 10, which does not have it (issue #192). The symbols
-/// Muelle draws share their code points in both.
+/// Timphop draws share their code points in both.
 #[must_use]
 pub fn icon_font() -> PCWSTR {
     if is_windows_11() {
@@ -745,7 +745,7 @@ pub fn downloads_folder() -> Option<String> {
     }
 }
 
-/// The languages Muelle's text comes in.
+/// The languages Timphop's text comes in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum UiLanguage {
     Spanish,
@@ -760,7 +760,7 @@ pub enum UiLanguage {
     Korean,
 }
 
-/// The Windows display language, or English when Muelle has no text in it.
+/// The Windows display language, or English when Timphop has no text in it.
 #[must_use]
 pub fn ui_language() -> UiLanguage {
     // SAFETY: Read-only query.

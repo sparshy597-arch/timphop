@@ -186,7 +186,7 @@ impl<T: Send + 'static> Queue<T> {
             let receiver = Arc::clone(&receiver);
             let run = Arc::clone(&run);
             thread::Builder::new()
-                .name(format!("muelle-shell-{index}"))
+                .name(format!("timphop-shell-{index}"))
                 .spawn(move || {
                     loop {
                         let job = {
@@ -218,7 +218,7 @@ impl Workers {
     fn new() -> Result<Self> {
         let execute = |action| {
             if let Err(error) = start_helper(action) {
-                eprintln!("muelle: operación del shell: {error:#}");
+                eprintln!("timphop: operación del shell: {error:#}");
             }
         };
         Ok(Self {
@@ -260,14 +260,14 @@ fn notify_failure(message: &'static str) {
         return;
     }
     let shown = thread::Builder::new()
-        .name("muelle-shell-notice".into())
+        .name("timphop-shell-notice".into())
         .spawn(move || {
             // SAFETY: Independent native dialog; it never disables the dock.
             unsafe {
                 MessageBoxW(
                     None,
                     &windows::core::HSTRING::from(message),
-                    windows::core::w!("Muelle"),
+                    windows::core::w!("Timphop"),
                     MB_OK | MB_ICONWARNING,
                 );
             }

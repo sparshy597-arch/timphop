@@ -146,7 +146,7 @@ const WINDOW_CLASS: PCWSTR = timphop_shell::dock_link::DOCK_WINDOW_CLASS;
 /// Dedicated class for the Dock's replaceable visual composition surface so
 /// `FindWindowW(WINDOW_CLASS, ...)` always resolves to the permanent input/control
 /// window and destroying a stale visual HWND never triggers `WM_DESTROY` shutdown.
-const VISUAL_WINDOW_CLASS: PCWSTR = w!("MuelleVisualWindow");
+const VISUAL_WINDOW_CLASS: PCWSTR = w!("TimphopVisualWindow");
 const APPBAR_CALLBACK: u32 = WM_APP + 1;
 const TASKBAR_TAKEN: u32 = WM_APP + 2;
 const BIN_CHANGED: u32 = WM_APP + 3;
@@ -312,9 +312,9 @@ const MERGE_SIDE: f32 = 0.25;
 /// Longest hover label of a group, which lists its apps.
 const GROUP_LABEL_CHARS: usize = 48;
 
-const START_ID: &str = "muelle:start";
-const LAUNCHPAD_ID: &str = "muelle:launchpad";
-const WINDOW_ID_PREFIX: &str = "muelle:window:";
+const START_ID: &str = "timphop:start";
+const LAUNCHPAD_ID: &str = "timphop:launchpad";
+const WINDOW_ID_PREFIX: &str = "timphop:window:";
 const WINDOW_TITLE_CHARS: usize = 40;
 /// Fraction of a thumbnail slot covered by the app badge (see `scene`).
 const BADGE_CORNER: f32 = crate::scene::BADGE_SIZE * crate::scene::BADGE_INSIDE;

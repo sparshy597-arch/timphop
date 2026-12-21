@@ -1,4 +1,4 @@
-//! Watchdog process: a minimal second `muelle.exe` that waits for the dock to
+//! Watchdog process: a minimal second `timphop.exe` that waits for the dock to
 //! exit (normally, after a failure, or via End Task) and then restores the
 //! Windows taskbar. Explicit recovery requests also replace that instance,
 //! after a bounded graceful close and restoration of the desktop.
@@ -36,7 +36,7 @@ use windows::{
 pub const FLAG: &str = "--guard";
 /// Short-lived relay that spawns the actual watchdog and exits immediately,
 /// breaking the parent-child process tree so Task Manager's "End task" on
-/// Muelle does not kill the watchdog along with the dock (issue #169).
+/// Timphop does not kill the watchdog along with the dock (issue #169).
 pub const LAUNCH_FLAG: &str = "--guard-launch";
 
 /// Starts without a console in its own process group so Ctrl+C in the dock's
@@ -60,11 +60,11 @@ const REPLACE_AGAIN_AFTER: Duration = Duration::from_secs(10 * 60);
 const CLOSE_TIMEOUT_MS: u32 = 8_000;
 
 fn recovery_event(pid: u32) -> HSTRING {
-    HSTRING::from(format!("Local\\Muelle.Recover.{pid}"))
+    HSTRING::from(format!("Local\\Timphop.Recover.{pid}"))
 }
 
 fn ready_event(pid: u32) -> HSTRING {
-    HSTRING::from(format!("Local\\Muelle.GuardReady.{pid}"))
+    HSTRING::from(format!("Local\\Timphop.GuardReady.{pid}"))
 }
 
 pub struct Channels {
@@ -86,7 +86,7 @@ pub fn request_restart(pid: u32) -> Result<()> {
         // covers device creation failing before the child guard has started.
         anyhow::ensure!(
             WaitForSingleObject(*ready, 2_000) == WAIT_OBJECT_0,
-            "el guardián de Muelle no confirmó que esté preparado"
+            "el guardián de Timphop no confirmó que esté preparado"
         );
         let event = Owned::new(OpenEventW(EVENT_MODIFY_STATE, false, &recovery_event(pid))?);
         SetEvent(*event)?;
@@ -104,7 +104,7 @@ pub fn recover_existing() -> Result<()> {
             unsafe {
                 GetWindowThreadProcessId(window, Some(&mut pid));
             }
-            request_restart(pid).context("no se pudo recuperar la instancia de Muelle")?;
+            request_restart(pid).context("no se pudo recuperar la instancia de Timphop")?;
             timphop_shell::log::line(
                 "segunda apertura: se solicita recuperar la instancia existente",
             );
@@ -112,7 +112,7 @@ pub fn recover_existing() -> Result<()> {
         }
         std::thread::sleep(Duration::from_millis(100));
     }
-    anyhow::bail!("Muelle aún está iniciándose o cerrándose; vuelve a abrirlo en unos segundos")
+    anyhow::bail!("Timphop aún está iniciándose o cerrándose; vuelve a abrirlo en unos segundos")
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -189,14 +189,14 @@ pub fn spawn(recovered: bool) -> Result<Channels> {
             &ready_event(std::process::id()),
         )?)
     };
-    let exe = env::current_exe().context("no se pudo localizar muelle.exe")?;
+    let exe = env::current_exe().context("no se pudo localizar timphop.exe")?;
     // Creating a process maps and scans its image synchronously; just after
     // sign-in, while antivirus is still starting, that took 1.6 s on the UI's
     // critical path. The dock does not need the guard to draw: it only hides
     // the Windows taskbar once the guard confirms it is watching (`wait_ready`).
     let pid = std::process::id();
     std::thread::Builder::new()
-        .name("muelle-guard-launch".into())
+        .name("timphop-guard-launch".into())
         .spawn(move || {
             if let Err(error) = spawn_detached(&exe, LAUNCH_FLAG, pid, recovered) {
                 timphop_shell::log::line(&format!("no se pudo lanzar el proceso guardián: {error}"));
@@ -213,7 +213,7 @@ pub fn spawn(recovered: bool) -> Result<Channels> {
 /// from the dock's process tree and job object, then exits immediately so the
 /// watchdog survives Task Manager's "End task" on the dock group.
 pub fn launch_detached(pid: u32, recovered: bool) -> Result<()> {
-    let exe = env::current_exe().context("no se pudo localizar muelle.exe")?;
+    let exe = env::current_exe().context("no se pudo localizar timphop.exe")?;
     spawn_detached(&exe, FLAG, pid, recovered).context("no se pudo lanzar el guardián desacoplado")
 }
 
@@ -309,7 +309,7 @@ pub fn run(pid: u32, recovered: bool) -> Result<()> {
     let restart = match watch(pid, *process, *recovery, recovered) {
         Ok(restart) => restart,
         Err(error) => {
-            timphop_shell::log::line(&format!("no se pudo supervisar Muelle: {error:#}"));
+            timphop_shell::log::line(&format!("no se pudo supervisar Timphop: {error:#}"));
             false
         }
     };
@@ -319,14 +319,14 @@ pub fn run(pid: u32, recovered: bool) -> Result<()> {
     // Never race the previous instance's mutex or the old guard's restoration.
     // A logoff/shutdown must not start a replacement during session teardown.
     if restart && unsafe { GetSystemMetrics(SM_SHUTTINGDOWN) } == 0 {
-        let exe = env::current_exe().context("no se pudo localizar muelle.exe")?;
+        let exe = env::current_exe().context("no se pudo localizar timphop.exe")?;
         Command::new(exe)
             .arg(crate::recovery::RECOVERED_FLAG)
             // The guard runs at IDLE priority; the replacement UI must not
             // inherit it or its animations/startup would be starved under load.
             .creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | NORMAL_PRIORITY_CLASS.0)
             .spawn()
-            .context("no se pudo reiniciar Muelle tras recuperar el escritorio")?;
+            .context("no se pudo reiniciar Timphop tras recuperar el escritorio")?;
         timphop_shell::log::line("escritorio recuperado; se inicia una interfaz gráfica nueva");
     }
     timphop_shell::log::flush();
@@ -423,7 +423,7 @@ fn stop_dock(pid: u32, process: HANDLE, timeout: u32) -> Result<bool> {
             WAIT_OBJECT_0 => Ok(true),
             WAIT_TIMEOUT => {
                 timphop_shell::log::line(
-                    "cierre de recuperación agotó su plazo; se finaliza solo la instancia anterior de Muelle",
+                    "cierre de recuperación agotó su plazo; se finaliza solo la instancia anterior de Timphop",
                 );
                 if let Err(error) = TerminateProcess(process, 1)
                     && WaitForSingleObject(process, 0) != WAIT_OBJECT_0
@@ -492,7 +492,7 @@ mod tests {
             Ok(Self(
                 Command::new(env::current_exe()?)
                     .args(["--exact", "guard::tests::recovery_child", "--nocapture"])
-                    .env("MUELLE_RECOVERY_TEST_CHILD", mode)
+                    .env("TIMPHOP_RECOVERY_TEST_CHILD", mode)
                     .spawn()?,
             ))
         }
@@ -513,7 +513,7 @@ mod tests {
     fn recovery_child() -> Result<()> {
         // Runs only in a dedicated child created by these tests, never the
         // user's dock or Explorer. No windows or shell settings are changed.
-        let mode = env::var("MUELLE_RECOVERY_TEST_CHILD").unwrap_or_default();
+        let mode = env::var("TIMPHOP_RECOVERY_TEST_CHILD").unwrap_or_default();
         if mode == "access-violation-status" {
             // Model Windows' reported exit code without corrupting memory or
             // generating a WER dump on the developer's machine.

@@ -217,7 +217,7 @@ mod tests {
             CreateWindowExW(
                 WINDOW_EX_STYLE::default(),
                 w!("STATIC"),
-                w!("Muelle isolated timer test"),
+                w!("Timphop isolated timer test"),
                 WS_POPUP,
                 0,
                 0,

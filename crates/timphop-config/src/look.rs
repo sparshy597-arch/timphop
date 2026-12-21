@@ -1,5 +1,5 @@
 //! What a theme looks like once Windows' own preferences are taken into
-//! account: shared by everything Muelle draws.
+//! account: shared by everything Timphop draws.
 
 use crate::Appearance;
 

@@ -31,6 +31,6 @@ mod winkey;
 
 pub use app::run;
 
-/// The argument of `muelle.exe` that starts the search process, followed by
+/// The argument of `timphop.exe` that starts the search process, followed by
 /// the dock's process id.
 pub const FLAG: &str = "--search-worker";

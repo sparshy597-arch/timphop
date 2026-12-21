@@ -183,7 +183,7 @@ export function App() {
         setConfig(loaded);
         setAutostartState(starts);
         setWinIsland(loadedIsland);
-        // The only network access in Muelle, and the user can turn it off.
+        // The only network access in Timphop, and the user can turn it off.
         if (!loaded.checkUpdates) {
           setUpdateState({ kind: "off" });
           return;

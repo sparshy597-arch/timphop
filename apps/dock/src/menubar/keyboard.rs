@@ -266,7 +266,7 @@ mod tests {
             unsafe { DefWindowProcW(hwnd, message, w, l) }
         }
         let module = unsafe { GetModuleHandleW(None)? };
-        let class = w!("Muelle.Music.Keyboard.Fixture");
+        let class = w!("Timphop.Music.Keyboard.Fixture");
         anyhow::ensure!(
             unsafe {
                 RegisterClassW(&WNDCLASSW {
@@ -291,7 +291,7 @@ mod tests {
                         let _ = DestroyWindow(*window);
                     }
                     let _ = UnregisterClassW(
-                        w!("Muelle.Music.Keyboard.Fixture"),
+                        w!("Timphop.Music.Keyboard.Fixture"),
                         Some(self.module.into()),
                     );
                     if restore {
@@ -310,7 +310,7 @@ mod tests {
                 CreateWindowExW(
                     WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW,
                     class,
-                    w!("Muelle keyboard fixture"),
+                    w!("Timphop keyboard fixture"),
                     WS_POPUP,
                     -32000,
                     -32000,

@@ -1,14 +1,14 @@
-//! Muelle: a macOS-style dock for Windows 11.
+//! Timphop: a macOS-style dock for Windows 11.
 //!
 //! Usage:
-//! - `muelle`                     starts or recovers the dock
-//! - `muelle --quit`              closes the running dock
-//! - `muelle --restore`           restores the Windows taskbar
-//! - `muelle --autostart on|off`  enables or disables startup with Windows
-//! - `muelle --guard <pid>`       internal watchdog process
-//! - `muelle --usage-worker`      internal one-shot quota reader
-//! - `muelle --shell-worker`      internal one-shot shell action
-//! - `muelle --search-worker <pid>` internal search window process
+//! - `timphop`                     starts or recovers the dock
+//! - `timphop --quit`              closes the running dock
+//! - `timphop --restore`           restores the Windows taskbar
+//! - `timphop --autostart on|off`  enables or disables startup with Windows
+//! - `timphop --guard <pid>`       internal watchdog process
+//! - `timphop --usage-worker`      internal one-shot quota reader
+//! - `timphop --shell-worker`      internal one-shot shell action
+//! - `timphop --search-worker <pid>` internal search window process
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
@@ -103,7 +103,7 @@ fn main() -> Result<()> {
             Ok(())
         }
         ["--autostart", "on"] => {
-            let exe = env::current_exe().context("no se pudo localizar muelle.exe")?;
+            let exe = env::current_exe().context("no se pudo localizar timphop.exe")?;
             Ok(autostart::set(Some(&exe.to_string_lossy()))?)
         }
         ["--autostart", "off"] => Ok(autostart::set(None)?),
@@ -125,13 +125,13 @@ fn main() -> Result<()> {
         [timphop_search::FLAG, dock] => {
             Ok(timphop_search::run(dock.parse().context("pid no válido")?)?)
         }
-        _ => bail!("uso: muelle [--quit | --restore | --autostart on|off]"),
+        _ => bail!("uso: timphop [--quit | --restore | --autostart on|off]"),
     }
 }
 
 fn run_dock(recovered: bool) -> Result<()> {
     // SAFETY: The static name is valid; the handle is released when the process exits.
-    let _single = unsafe { Owned::new(CreateMutexW(None, false, w!("Local\\Muelle.Dock"))?) };
+    let _single = unsafe { Owned::new(CreateMutexW(None, false, w!("Local\\Timphop.Dock"))?) };
     // SAFETY: Reads the thread's last error immediately after the call.
     if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
         guard::recover_existing()?;
@@ -253,11 +253,11 @@ impl Drop for IslandGuard {
 }
 
 /// Moves to the user's folder, as programs Explorer starts without a folder
-/// of their own do. Whatever Muelle starts without a folder of its own (a folder, a document, a jump list
-/// item, its own helpers) starts in Muelle's working folder. That was the
-/// folder Muelle was started from: its install folder from the Start menu,
+/// of their own do. Whatever Timphop starts without a folder of its own (a folder, a document, a jump list
+/// item, its own helpers) starts in Timphop's working folder. That was the
+/// folder Timphop was started from: its install folder from the Start menu,
 /// or a repository from a terminal, which then stayed in use and could not
-/// be moved or removed while those programs ran. On failure Muelle keeps the
+/// be moved or removed while those programs ran. On failure Timphop keeps the
 /// folder it has.
 fn leave_working_folder() {
     if let Some(home) = env::var_os("USERPROFILE") {
@@ -268,7 +268,7 @@ fn leave_working_folder() {
 /// Time between Windows creating this process and its first line of code.
 /// At sign-in that is mostly antivirus holding an image it has not yet
 /// trusted, which no code in the process can shorten; logged to tell it apart
-/// from Muelle's own startup.
+/// from Timphop's own startup.
 fn launch_delay_ms() -> Option<u64> {
     use windows::Win32::{
         Foundation::FILETIME,
@@ -327,7 +327,7 @@ fn initialize_dock() -> Result<()> {
 
     // Moves the `Run` autostart of 0.1.9-0.1.10 to the logon task, off the UI thread.
     let _ = std::thread::Builder::new()
-        .name("muelle-autostart".into())
+        .name("timphop-autostart".into())
         .spawn(autostart::migrate);
     app::run()
 }
@@ -347,7 +347,7 @@ mod startup_com_tests {
     /// Runs in a child process: the MTA is process-wide state.
     #[test]
     fn mta_child() -> Result<()> {
-        let Ok(mode) = env::var("MUELLE_MTA_TEST_CHILD") else {
+        let Ok(mode) = env::var("TIMPHOP_MTA_TEST_CHILD") else {
             return Ok(());
         };
         if mode == "kept" {
@@ -390,7 +390,7 @@ mod startup_com_tests {
     fn the_compositor_survives_workers_leaving_the_multithreaded_apartment() -> Result<()> {
         let status = Command::new(env::current_exe()?)
             .args(["--exact", "startup_com_tests::mta_child", "--nocapture"])
-            .env("MUELLE_MTA_TEST_CHILD", "kept")
+            .env("TIMPHOP_MTA_TEST_CHILD", "kept")
             .status()?;
         anyhow::ensure!(status.success(), "child failed: {status}");
         Ok(())

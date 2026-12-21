@@ -40,7 +40,7 @@ impl Gfx {
     }
 
     /// Rebinds only existing host backdrop brushes, including nested popup
-    /// surfaces. All backdrop brushes in Muelle are host brushes. Solid themes
+    /// surfaces. All backdrop brushes in Timphop are host brushes. Solid themes
     /// allocate no replacement brushes. Called only on a change event.
     pub fn refresh_backdrops(&self, root: &ContainerVisual) -> Result<usize> {
         let mut refreshed = 0;
@@ -94,7 +94,7 @@ mod tests {
             CreateWindowExW(
                 WINDOW_EX_STYLE::default(),
                 w!("STATIC"),
-                w!("Muelle host recovery test"),
+                w!("Timphop host recovery test"),
                 WS_POPUP,
                 0,
                 0,

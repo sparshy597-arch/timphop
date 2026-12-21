@@ -124,7 +124,7 @@ fn reject_other_programs_web_apps_guest_and_unsafe_launch_destinations() {
         )
         .is_none()
     );
-    assert!(Profile::parse("muelle:browser-profile:zz/00/00/").is_none());
+    assert!(Profile::parse("timphop:browser-profile:zz/00/00/").is_none());
     assert!(icon_location(r"\\server\icon.ico,0").is_none());
     assert!(icon_location(r"C:\icon.ico:stream,0").is_none());
 }
@@ -152,7 +152,7 @@ fn chromium_browsers_use_the_same_public_contract_when_available() {
 fn saved_cosmetic_metadata_cannot_select_another_profile() -> Result<(), Box<dyn std::error::Error>>
 {
     let folder = std::env::temp_dir().join(format!(
-        "muelle-profile-cache-{}-{}",
+        "timphop-profile-cache-{}-{}",
         std::process::id(),
         TEMPORARY.fetch_add(1, Ordering::Relaxed)
     ));
@@ -251,14 +251,14 @@ fn live_browser_profiles_publish_usable_metadata() -> Result<(), Box<dyn std::er
 }
 
 #[test]
-#[ignore = "Read-only diagnostic of previously published browser icon locations in Muelle's cache"]
+#[ignore = "Read-only diagnostic of previously published browser icon locations in Timphop's cache"]
 fn cached_browser_profile_avatars_can_be_separated() -> Result<(), Box<dyn std::error::Error>> {
     use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, CoUninitialize};
     unsafe {
         CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
     }
     let folder = PathBuf::from(std::env::var_os("LOCALAPPDATA").ok_or("local app data")?)
-        .join("Muelle/icons");
+        .join("Timphop/icons");
     for entry in fs::read_dir(folder)?
         .filter_map(Result::ok)
         .filter(|entry| entry.file_name().to_string_lossy().starts_with("profile-"))
@@ -321,7 +321,7 @@ fn native_profile_shortcuts_keep_their_identity_after_the_source_is_removed()
     }
     let _apartment = Apartment;
     let folder = std::env::temp_dir().join(format!(
-        "muelle-profile-shortcut-{}-{}",
+        "timphop-profile-shortcut-{}-{}",
         std::process::id(),
         TEMPORARY.fetch_add(1, Ordering::Relaxed)
     ));
@@ -412,7 +412,7 @@ fn native_window_properties_deliver_separate_names_and_icons_without_explorer()
     }
     let _apartment = Apartment;
     let folder = std::env::temp_dir().join(format!(
-        "muelle-profile-native-{}-{}",
+        "timphop-profile-native-{}-{}",
         std::process::id(),
         TEMPORARY.fetch_add(1, Ordering::Relaxed)
     ));
