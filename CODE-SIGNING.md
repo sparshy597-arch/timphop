@@ -83,6 +83,5 @@ The `ci.yml` workflow runs these on every push:
 
 - `scripts/Test-CodeSigning.ps1`: the signing-policy logic.
 - `scripts/Test-ReleaseAntivirus.ps1`: the release antivirus verification.
-- `scripts/Test-WingetAutomation.ps1`: manifest generation.
 
 None of them uses the network, credentials or trust changes.
