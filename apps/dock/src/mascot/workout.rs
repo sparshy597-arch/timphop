@@ -338,4 +338,231 @@ impl Workout {
                 for &(t, p) in &frames {
                     animation.InsertKeyFrame(t, value(p))?;
                 }
-                visual.StartAnimation(&HSTRING::
+                visual.StartAnimation(&HSTRING::from(property), &animation)?;
+                Ok(())
+            };
+        let scalar =
+            |visual: &Visual, property: &str, value: &dyn Fn(f32, Pose) -> f32| -> Result<()> {
+                let animation = gfx.compositor.CreateScalarKeyFrameAnimation()?;
+                animation.SetDuration(time)?;
+                for &(t, p) in &frames {
+                    animation.InsertKeyFrame(t, value(t, p))?;
+                }
+                visual.StartAnimation(&HSTRING::from(property), &animation)?;
+                Ok(())
+            };
+        vector(&self.body.cast()?, "Scale", &|p| {
+            Vector3::new(1.0, p.body_scale, 1.0)
+        })?;
+        vector(&self.body.cast()?, "Offset", &|p| {
+            Vector3::new(0.0, p.body_y, 0.0)
+        })?;
+        for (index, visual) in self.faces.iter().enumerate() {
+            scalar(&visual.cast()?, "Opacity", &|_, p| {
+                if p.face == index { 1.0 } else { 0.0 }
+            })?;
+        }
+        for (i, visual) in self.arms.iter().enumerate() {
+            scalar(&visual.cast()?, "Opacity", &|_, p| p.alpha)?;
+            vector(&visual.cast()?, "Offset", &|p| self.rig.limb(p, i).0)?;
+            scalar(&visual.cast()?, "RotationAngleInDegrees", &|_, p| {
+                self.rig.limb(p, i).1
+            })?;
+            vector(&visual.cast()?, "Scale", &|p| {
+                Vector3::new(1.0, self.rig.limb(p, i).2, 1.0)
+            })?;
+        }
+        vector(&self.bar.cast()?, "Offset", &|p| self.rig.bar(p))?;
+        scalar(&self.bar.cast()?, "Opacity", &|_, p| p.alpha)?;
+        for (i, hand) in self.hands.iter().enumerate() {
+            scalar(&hand.cast()?, "Opacity", &|_, p| p.alpha)?;
+            vector(&hand.cast()?, "Offset", &|p| self.rig.hand(p, i))?;
+        }
+        self.root.SetOpacity(1.0)?;
+        Ok(())
+    }
+
+    pub fn stop(&self) -> Result<()> {
+        if self.root.Opacity()? == 0.0 {
+            return Ok(());
+        }
+        let mut visuals: Vec<Visual> = vec![self.root.cast()?, self.body.cast()?, self.bar.cast()?];
+        for face in &self.faces {
+            visuals.push(face.cast()?);
+        }
+        for arm in &self.arms {
+            visuals.push(arm.cast()?);
+        }
+        for hand in &self.hands {
+            visuals.push(hand.cast()?);
+        }
+        for visual in visuals {
+            for property in ["Offset", "Scale", "Opacity", "RotationAngleInDegrees"] {
+                visual.StopAnimation(&HSTRING::from(property))?;
+            }
+        }
+        self.root.SetOpacity(0.0)?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bar_workouts_fit_the_real_bar_geometry_at_small_and_large_dpi() {
+        use super::super::{Place, placement::Geometry};
+        for character in [
+            Character::Crab,
+            Character::Cat,
+            Character::Fox,
+            Character::Capybara,
+            Character::Mochi,
+            Character::Girl,
+            Character::Santa,
+        ] {
+            for height in [22.0, 28.0, 36.0] {
+                for scale in [1.0, 1.25, 2.0] {
+                    let height = (height * scale) as i32;
+                    let geometry = Geometry::new(
+                        character,
+                        Place::Bar {
+                            left: 0,
+                            right: 400,
+                            top: 0,
+                            bottom: height,
+                        },
+                        scale,
+                    );
+                    let rig = Rig::new(character, geometry.crab, geometry.turn.width);
+                    let (left, right) = rig.insets();
+                    assert!(left + geometry.crab.0 + right <= geometry.turn.width);
+                    for frame in 0..=132 {
+                        let pose = rig.pose(frame as f32 / 132.0);
+                        let bar = rig.bar(pose);
+                        assert!(bar.Y >= 0.0, "{character:?}: plates above the sprite");
+                        assert!(
+                            geometry.crab_top + bar.Y + rig.bar_size.1 <= height as f32 - 1.5,
+                            "{character:?}: plates below the menu bar"
+                        );
+                        for side in 0..2 {
+                            let palm = rig.hand(pose, side);
+                            assert!(
+                                palm.X - rig.thickness * 0.675
+                                    >= bar.X + rig.bar_size.0 * 0.235 - 0.01
+                            );
+                            assert!(
+                                palm.X + rig.thickness * 0.675
+                                    <= bar.X + rig.bar_size.0 * 0.765 + 0.01
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn every_character_keeps_the_weights_below_its_face_and_above_the_floor() {
+        for (character, face_bottom) in [
+            (Character::Crab, 9.0),
+            (Character::Cat, 13.0),
+            (Character::Fox, 13.0),
+            (Character::Capybara, 12.0),
+            (Character::Mochi, 9.0),
+            (Character::Girl, 19.0),
+            (Character::Santa, 22.0),
+        ] {
+            let (columns, rows) = super::super::cells(character);
+            for cell in [2.0, 3.0, 4.0, 5.0] {
+                let size = (columns as f32 * cell, rows as f32 * cell);
+                for room in [size.0, size.0 * 2.0, 800.0] {
+                    let rig = Rig::new(character, size, room);
+                    let (left, right) = rig.insets();
+                    assert!(left + size.0 + right <= room + 0.01);
+                    for frame in 0..=132 {
+                        let p = rig.pose(frame as f32 / 132.0);
+                        let bar = rig.bar(p);
+                        assert!(
+                            bar.Y >= face_bottom * cell,
+                            "{character:?}: the plates cover its face"
+                        );
+                        assert!(
+                            bar.Y + rig.bar_size.1 <= size.1,
+                            "{character:?}: the plates are clipped by the floor"
+                        );
+                        for side in 0..2 {
+                            let hand = rig.hand(p, side);
+                            assert!((hand.Y + rig.thickness * 0.6 - p.bar_y).abs() < 0.001);
+                            // Keep the whole palm on the bare shaft, between
+                            // the inside faces of the two stacks of plates.
+                            assert!(
+                                hand.X - rig.thickness * 0.675 >= bar.X + rig.bar_size.0 * 0.235
+                            );
+                            assert!(
+                                hand.X + rig.thickness * 0.675 <= bar.X + rig.bar_size.0 * 0.765
+                            );
+                            let (offset, angle, length) = rig.limb(p, side * 2 + 1);
+                            let angle = angle.to_radians();
+                            assert!(
+                                (offset.X - angle.sin() * length * 10.0 - hand.X).abs() < 0.001
+                            );
+                            assert!(
+                                (offset.Y + angle.cos() * length * 10.0 - p.bar_y).abs() < 0.001
+                            );
+                            let shoulder = rig.limb(p, side * 2).0;
+                            assert!(
+                                (shoulder.Y - (rig.shoulders[side].Y * p.body_scale + p.body_y))
+                                    .abs()
+                                    < 0.001
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn workout_sprites_do_not_keep_the_resting_fists_or_crab_claws() {
+        let girl = workout_image(Character::Girl, Face::Neutral, 1);
+        for y in 22..25 {
+            for x in (8..12).chain(15..19) {
+                let at = (y * girl.width as usize + x) * 4;
+                let p = &girl.bgra[at..at + 4];
+                assert_ne!(
+                    p,
+                    &[210, 228, 255, 255],
+                    "resting girl fist remained under the animated hand"
+                );
+                assert_ne!(p, &[182, 202, 247, 255]);
+            }
+        }
+        let crab = workout_image(Character::Crab, Face::Neutral, 1);
+        for y in 5..9 {
+            for x in (0..3).chain(19..22) {
+                assert_eq!(crab.bgra[(y * crab.width as usize + x) * 4 + 3], 0);
+            }
+        }
+    }
+    #[test]
+    fn three_repetitions_keep_feet_planted_and_finish_with_the_weight_down() {
+        let h = 58.0;
+        let rig = Rig::new(Character::Santa, (52.0, h), 500.0);
+        let mut peaks = 0;
+        let mut previous = 0.0;
+        for i in 0..=660 {
+            let p = rig.pose(i as f32 / 660.0);
+            assert!((p.body_y + h * p.body_scale - h).abs() < 0.001);
+            assert!(p.bar_y >= rig.high && p.bar_y <= rig.low);
+            if p.lift > 0.99 && previous <= 0.99 {
+                peaks += 1;
+            }
+            previous = p.lift;
+        }
+        assert_eq!(peaks, 3);
+        assert_eq!(rig.pose(1.0).face, 2);
+        assert!((rig.pose(1.0).bar_y - rig.low).abs() < 0.001);
+    }
+}

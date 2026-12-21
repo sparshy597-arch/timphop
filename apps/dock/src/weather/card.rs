@@ -543,3 +543,295 @@ unsafe extern "system" fn procedure(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) 
                 }
             }
             let state = flags();
+            if state & DRAGGING != 0 {
+                signal(event::DRAG_MOVE);
+            } else if state & LEFT_DOWN != 0 && moved_to_drag(PRESS.get(), cursor()) {
+                set(state | DRAGGING);
+                // SAFETY: Our own window keeps the pointer while it is dragged.
+                unsafe {
+                    SetCapture(hwnd);
+                }
+                signal(event::DRAG_START);
+            }
+        }
+        // A drag holds the pointer: leaving is told when it ends.
+        WM_MOUSELEAVE if flags() & DRAGGING != 0 => set(flags() & !TRACKING),
+        WM_MOUSELEAVE => {
+            set(0);
+            signal(event::LEAVE);
+        }
+        WM_LBUTTONDOWN | WM_RBUTTONDOWN => {
+            let bit = if msg == WM_LBUTTONDOWN {
+                PRESS.set(cursor());
+                LEFT_DOWN
+            } else {
+                RIGHT_DOWN
+            };
+            set(flags() | bit);
+        }
+        WM_LBUTTONUP if flags() & DRAGGING != 0 => {
+            // Cleared first: releasing the capture reports a capture change.
+            set(flags() & !(LEFT_DOWN | DRAGGING | TRACKING));
+            // SAFETY: Ends our own capture.
+            unsafe {
+                let _ = ReleaseCapture();
+            }
+            signal(event::DROP);
+            let mut bounds = RECT::default();
+            // SAFETY: Reads our own window's rectangle.
+            let inside = unsafe { GetWindowRect(hwnd, &mut bounds) }.is_ok()
+                && unsafe { PtInRect(&bounds, cursor()) }.as_bool();
+            if !inside {
+                signal(event::LEAVE);
+            }
+        }
+        WM_CAPTURECHANGED if flags() & DRAGGING != 0 && l.0 != hwnd.0 as isize => {
+            set(flags() & !(LEFT_DOWN | DRAGGING | TRACKING));
+            signal(event::DRAG_CANCEL);
+        }
+        WM_LBUTTONUP | WM_RBUTTONUP => {
+            let bit = if msg == WM_LBUTTONUP {
+                LEFT_DOWN
+            } else {
+                RIGHT_DOWN
+            };
+            let state = flags();
+            set(state & !bit);
+            // An outside click can dismiss the popup on button-down. Its
+            // later release over the card must not immediately reopen it.
+            if state & bit != 0 {
+                signal(if bit == LEFT_DOWN {
+                    event::CLICK
+                } else {
+                    event::MENU
+                });
+            }
+        }
+        WM_SETCURSOR => {
+            unsafe {
+                if let Ok(cursor) = LoadCursorW(None, IDC_ARROW) {
+                    SetCursor(Some(cursor));
+                }
+            }
+            return LRESULT(1);
+        }
+        _ => {}
+    }
+    unsafe { DefWindowProcW(hwnd, msg, w, l) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::appearance::Material;
+    use windows::{
+        UI::Composition::{CompositionBackdropBrush, SpriteVisual},
+        Win32::{
+            Foundation::RECT,
+            System::WinRT::{
+                CreateDispatcherQueueController, DQTAT_COM_STA, DQTYPE_THREAD_CURRENT,
+                DispatcherQueueOptions,
+            },
+            UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowRect, IsWindow},
+        },
+    };
+
+    fn backdrops(root: &ContainerVisual) -> Result<usize> {
+        let mut count = 0;
+        if let Ok(sprite) = root.cast::<SpriteVisual>()
+            && let Ok(brush) = sprite.Brush()
+            && brush.cast::<CompositionBackdropBrush>().is_ok()
+        {
+            count += 1;
+        }
+        for visual in root.Children()? {
+            if let Ok(child) = visual.cast::<ContainerVisual>() {
+                count += backdrops(&child)?;
+            }
+        }
+        Ok(count)
+    }
+
+    #[test]
+    #[ignore = "Offscreen weather cards only; no location, network, real Dock or focus changes"]
+    fn native_weather_cards_retain_windows_clip_the_sky_and_bound_materials() -> Result<()> {
+        let _queue = unsafe {
+            CreateDispatcherQueueController(DispatcherQueueOptions {
+                dwSize: size_of::<DispatcherQueueOptions>() as u32,
+                threadType: DQTYPE_THREAD_CURRENT,
+                apartmentType: DQTAT_COM_STA,
+            })?
+        };
+        let gfx = Gfx::new()?;
+        for scale in [1.0, 1.25, 1.5, 2.0] {
+            for material in Material::ALL {
+                for light in [false, true] {
+                    for glass in crate::appearance::Glass::ALL {
+                        // Full, on a side Dock, and compact along the bottom (#198).
+                        for (width, height, compact) in [
+                            (220.8, 48.0, false),
+                            (48.0, 105.6, true),
+                            (115.2, 48.0, true),
+                        ] {
+                            let bounds = RECT {
+                                left: -32000,
+                                top: -32000,
+                                right: -32000 + (width * scale) as i32,
+                                bottom: -32000 + (height * scale) as i32,
+                            };
+                            let key = Key {
+                                placement: Placement { bounds, compact },
+                                screen: RECT {
+                                    left: -33000,
+                                    top: -33000,
+                                    right: -30000,
+                                    bottom: -30000,
+                                },
+                                look: Look {
+                                    material,
+                                    light,
+                                    glass,
+                                },
+                                scale,
+                                revision: 0,
+                                language: timphop_config::Language::Es,
+                                temperature_unit: Default::default(),
+                            };
+                            let model = Model {
+                                degrees: "-100°".into(),
+                                title: "Parcialmente nublado".into(),
+                                subtitle: "Ubicación actual".into(),
+                                glyph: WeatherGlyph::PartlyCloudy,
+                            };
+                            let mut card = Card::new(&gfx, key, &model)?;
+                            let hwnd = card.hwnd();
+                            assert_ne!(
+                                unsafe { GetForegroundWindow() },
+                                hwnd,
+                                "the non-activating card must not take focus"
+                            );
+                            let root: ContainerVisual = card.target.Root()?.cast()?;
+                            assert_eq!(backdrops(&root)?, 0, "the blue tile adds no backdrop");
+                            assert!(root.Clip().is_ok());
+                            // The weather illustration deliberately bleeds past
+                            // the right edge; the root's rounded clip bounds it.
+                            let retained = root.clone();
+                            let moved = Key {
+                                placement: Placement {
+                                    bounds: RECT {
+                                        left: bounds.left + 1,
+                                        right: bounds.right + 1,
+                                        ..bounds
+                                    },
+                                    compact,
+                                },
+                                ..key
+                            };
+                            card.update(&gfx, moved, &model)?;
+                            assert!(
+                                card.target.Root()?
+                                    == retained.cast::<windows::UI::Composition::Visual>()?,
+                                "moving the Dock must not rasterize weather text or art"
+                            );
+                            let clipped = Key {
+                                screen: RECT {
+                                    left: bounds.left + 10,
+                                    ..key.screen
+                                },
+                                ..key
+                            };
+                            card.update(&gfx, clipped, &model)?;
+                            let mut native_bounds = RECT::default();
+                            unsafe { GetWindowRect(hwnd, &mut native_bounds)? };
+                            assert_eq!(
+                                Some(native_bounds),
+                                clipped.visible_bounds(),
+                                "the input window must not leak onto an adjacent monitor"
+                            );
+                            assert_eq!(card.target.Root()?.Offset()?.X, -10.0);
+                            assert!(
+                                card.target.Root()?
+                                    == retained.cast::<windows::UI::Composition::Visual>()?
+                            );
+                            card.update(
+                                &gfx,
+                                Key { revision: 1, ..key },
+                                &Model {
+                                    degrees: "17°".into(),
+                                    title: "Clear".into(),
+                                    subtitle: "Current location".into(),
+                                    glyph: WeatherGlyph::Sun,
+                                },
+                            )?;
+                            assert_eq!(
+                                card.hwnd(),
+                                hwnd,
+                                "a data update must keep the input window"
+                            );
+                            assert!(unsafe { IsWindow(Some(hwnd)) }.as_bool());
+                            assert_ne!(
+                                unsafe { GetForegroundWindow() },
+                                hwnd,
+                                "updating or moving the card must not take focus"
+                            );
+                            drop(card);
+                            assert!(!unsafe { IsWindow(Some(hwnd)) }.as_bool());
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn same_surface_invalidates_when_theme_look_changes_but_not_on_translation() {
+        let base = Key {
+            placement: Placement {
+                bounds: RECT {
+                    left: 100,
+                    top: 900,
+                    right: 220,
+                    bottom: 948,
+                },
+                compact: false,
+            },
+            screen: RECT {
+                left: 0,
+                top: 0,
+                right: 1920,
+                bottom: 1080,
+            },
+            look: Look {
+                material: Material::Standard,
+                light: false,
+                glass: crate::appearance::Glass::Blurred,
+            },
+            scale: 1.0,
+            revision: 123,
+            language: timphop_config::Language::Es,
+            temperature_unit: Default::default(),
+        };
+        let moved = Key {
+            placement: Placement {
+                bounds: RECT {
+                    left: 140,
+                    top: 900,
+                    right: 260,
+                    bottom: 948,
+                },
+                compact: false,
+            },
+            ..base
+        };
+        let light = Key {
+            look: Look {
+                light: true,
+                ..base.look
+            },
+            ..base
+        };
+        assert!(base.same_surface(moved));
+        assert!(!base.same_surface(light));
+    }
+}
