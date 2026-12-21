@@ -76,3 +76,5 @@ Place `target\release\timphop.exe` and `target\release\timphop-settings.exe` in 
 ## License
 
 MIT License — see [LICENSE](LICENSE).
+
+Based on the MIT-licensed [Muelle](https://github.com/crafter-station/Muelle) project.
