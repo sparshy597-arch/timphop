@@ -2,6 +2,8 @@
 
 A lightweight, macOS-inspired dock and optional top menu bar for Windows 10 and 11.
 
+![Before and After: Default Windows Taskbar vs timphop Dock](assets/screenshots/before-after.png)
+
 ## Prerequisites
 
 - Windows 10 or 11
